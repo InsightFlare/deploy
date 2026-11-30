@@ -15,8 +15,9 @@ import {
 import { SUPPORTED_LOCALES } from "../lib/i18n/config";
 import { nativeLocaleName } from "../lib/i18n/native-locale-names";
 import { useTheme } from "./theme-provider";
-import { api, ApiError, ANALYTICS_READER_SCOPES, CONNECT_URL, type Account, type AccountOverview, type PipelineRun, type RunView, type Session } from "./api";
+import { api, ApiError, ANALYTICS_READER_SCOPES, CONNECT_URL, type Account, type AccountOverview, type RunView, type Session } from "./api";
 import { track, trackOAuthCallback, trackOAuthStart, trackPlan } from "./analytics";
+import { reviewProperties, runMode, runProperties, settledStepProperties, uninstallProperties } from "./analytics-properties";
 import { ConfirmOperation, Notice, errorText, useI18n } from "./ui";
 import { AutoResizer } from "@insightflare/ui/auto-resizer";
 import { AutoTransition } from "@insightflare/ui/auto-transition";
@@ -29,11 +30,10 @@ const HEALTH_WAIT_MS = 4000;
 const FOLLOW_POLL_MS = 3000;
 
 const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms));
-
-function runMode(run: PipelineRun) {
-  return run.intent === "update" && (run.configurationOnly || run.state.previousSha === run.sourceSha)
-    ? "configure" : run.intent;
-}
+const analyticsError = (error: unknown) => ({
+  code: error instanceof ApiError && /^[A-Z_]{1,40}$/.test(error.code) ? error.code : "UNKNOWN",
+  http_status: error instanceof ApiError ? error.status : 0
+});
 
 export function App() {
   const { locale, t, tMaybe, hrefForLocale } = useI18n();
@@ -103,10 +103,25 @@ export function App() {
     if (!id) return;
     setOverviewLoading(true);
     try {
-      const [over, saved] = await Promise.allSettled([api.overview(id), api.run(id)]);
+      const started = Date.now();
+      const [over, saved] = await Promise.allSettled([
+        api.overview(id).then(value => ({ ...value, elapsed: Date.now() - started })),
+        api.run(id)
+      ]);
       if (generation !== accountLoad.current || selectedAccount.current !== id) return;
-      if (over.status === "fulfilled") setOverview(over.value.overview);
-      else setMessage(errorText(t, over.reason));
+      if (over.status === "fulfilled") {
+        const data = over.value.overview;
+        setOverview(data);
+        track("deploy_overview_loaded", {
+          deployment_kind: data.deployment.kind, up_to_date: data.upToDate,
+          ae_status: data.analyticsEngine ?? "unknown", ae_reader_status: data.analyticsReader ?? "unknown",
+          blocker_count: data.blockers.length, elapsed_ms: over.value.elapsed,
+          ...(data.blockers.length ? { blocker_codes: [...new Set(data.blockers.map(item => item.code))].sort().join(",") } : {})
+        });
+      } else {
+        track("deploy_overview_failed", { ...analyticsError(over.reason), elapsed_ms: Date.now() - started });
+        setMessage(errorText(t, over.reason));
+      }
       if (saved.status === "rejected") throw saved.reason;
       const current = saved.value;
       setRunView(current);
@@ -141,11 +156,12 @@ export function App() {
           try {
             const advanced = await api.advance(accountId, current.id);
             next = advanced;
-            if (advanced.settled && advanced.run?.id === current.id) {
+            if (advanced.run?.id === current.id) {
               const result = advanced.run;
-              if (result.phase === "succeeded") track(`deploy_${runMode(result)}_succeeded`);
-              if (result.failure) track("deploy_run_failed", {
-                mode: runMode(result), step: result.failure.step, code: result.failure.code
+              for (const properties of settledStepProperties(current, result, advanced.settledStepIds)) track("deploy_step_settled", properties);
+              if (advanced.settled && result.phase === "succeeded") track(`deploy_${runMode(result)}_succeeded`, runProperties(result));
+              if (advanced.settled && result.failure) track("deploy_run_failed", {
+                ...runProperties(result), step: result.failure.step, code: result.failure.code
               });
             }
             setOtherTab(false);
@@ -169,7 +185,10 @@ export function App() {
         }
         if (!cancelled && current.phase === "succeeded") { setFinishedHere(true); setStep(4); }
       } catch (error) {
-        if (!cancelled) setRunError(errorText(t, error));
+        if (!cancelled) {
+          track("deploy_advance_failed", { mode: runMode(current), ...analyticsError(error) });
+          setRunError(errorText(t, error));
+        }
       } finally {
         driving.current = false;
       }
@@ -184,9 +203,12 @@ export function App() {
       const result = await api.uninstallPreview(accountId);
       if (selectedAccount.current !== accountId) return;
       setUninstallPlan(result.plan);
-      trackPlan("uninstall", accountId, result.plan.digest);
+      trackPlan("uninstall", accountId, result.plan.digest, uninstallProperties(result.plan));
       setStep(2);
-    } catch (error) { setMessage(errorText(t, error)); }
+    } catch (error) {
+      track("deploy_uninstall_preview_failed", analyticsError(error));
+      setMessage(errorText(t, error));
+    }
     finally { setUninstallLoading(false); }
   }
 
@@ -195,10 +217,13 @@ export function App() {
     setWorking(true); setMessage("");
     try {
       const view = await api.startUninstall(accountId, uninstallPlan.digest, uninstallConfirm);
-      if (view.run) track("deploy_uninstall_started", { kind: uninstallPlan.cleanupRunId ? "cleanup" : "installation" });
+      if (view.run) track("deploy_uninstall_started", runProperties(view.run));
       if (selectedAccount.current !== accountId) return;
       setRunView(view); setUninstallPlan(null); setUninstallConfirm(""); setStep(3);
-    } catch (error) { setMessage(errorText(t, error)); }
+    } catch (error) {
+      track("deploy_start_failed", { mode: "uninstall", ...analyticsError(error) });
+      setMessage(errorText(t, error));
+    }
     finally { setWorking(false); }
   }
 
@@ -212,10 +237,14 @@ export function App() {
         ...(adminPassword ? { adminPassword } : {}),
         ...(customDomain ? { customDomain } : {})
       });
-      if (view.run) track(`deploy_${runMode(view.run)}_started`);
+      if (view.run) track(`deploy_${runMode(view.run)}_started`, {
+        ...runProperties(view.run), ...reviewProperties(overview, readerMissing, Boolean(customDomain)),
+        ...(view.run.intent === "install" ? { password_mode: adminPassword ? "custom" : "generated" } : {})
+      });
       setRunView(view);
       setStep(3);
     } catch (error) {
+      track("deploy_start_failed", { mode: overview.upToDate ? "configure" : overview.intent, ...analyticsError(error) });
       setMessage(errorText(t, error));
     } finally { setWorking(false); }
   }
@@ -267,8 +296,8 @@ export function App() {
   const planMode = review && !review.blocked ? (review.configureOnly ? "configure" : review.mode) : null;
   const planArtifact = overview?.release?.artifactDigest;
   useEffect(() => {
-    if (step === 2 && !uninstallPlan && planMode && planArtifact) trackPlan(planMode, accountId, planArtifact);
-  }, [step, planMode, accountId, planArtifact, uninstallPlan]);
+    if (step === 2 && !uninstallPlan && planMode && planArtifact && overview) trackPlan(planMode, accountId, planArtifact, reviewProperties(overview, readerMissing, Boolean(review?.domainNew)));
+  }, [step, planMode, accountId, planArtifact, uninstallPlan, overview, readerMissing, review?.domainNew]);
   const canContinue = step < 2 && completed[step] && reachable(nextStep);
   const finished = completed.filter(Boolean).length;
   const percent = Math.round((finished / STEP_COUNT) * 100);
@@ -391,13 +420,13 @@ export function App() {
               {step === 1 || step === 2 ? <Button variant="outline" onClick={() => { if (uninstallPlan) { setUninstallPlan(null); setUninstallConfirm(""); if (run?.phase === "failed") setStep(3); } else setStep(s => s - 1); }} disabled={working || uninstallLoading}>
                 <RiArrowLeftLine data-icon="inline-start" />{t("back")}</Button> : null}
               {step === 3 && run?.phase === "failed" && run.intent !== "uninstall" ? <Button variant="outline" disabled={working}
-                onClick={() => void act(() => api.dismiss(accountId, run.id), () => { setStep(2); void loadAccount(accountId); })}>
+                onClick={() => void act(() => api.dismiss(accountId, run.id), () => { track("deploy_run_dismissed", { mode: runMode(run), phase: run.phase }); setStep(2); void loadAccount(accountId); })}>
                 {t("startOver")}</Button> : null}
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {step === 0 && !session.connected ? <Button asChild={session.oauthConfigured} disabled={!session.oauthConfigured}>
                 {session.oauthConfigured
-                  ? <a href={CONNECT_URL} onClick={trackOAuthStart}><RiCloudLine data-icon="inline-start" />{t("connectButton")}</a>
+                  ? <a href={CONNECT_URL} onClick={() => trackOAuthStart("initial")}><RiCloudLine data-icon="inline-start" />{t("connectButton")}</a>
                   : <span><RiCloudLine data-icon="inline-start" />{t("connectButton")}</span>}
               </Button> : null}
               {(step === 0 && session.connected) || step === 1 ? <Button onClick={() => setStep(nextStep)} disabled={!canContinue}>
@@ -435,13 +464,13 @@ export function App() {
                 <RiLoader4Line data-icon="inline-start" className="animate-spin" />{t("statusRunning")}</Button> : null}
               {step === 3 && run?.phase === "failed" && !run.state.rolledBack && (run.intent === "uninstall" || run.failure?.code !== "SOURCE_MOVED")
                 ? <Button onClick={() => void act(() => api.retry(accountId, run.id), view => {
-                  if (view.run?.id === run.id) track("deploy_run_retried", { mode: runMode(view.run) });
+                  if (view.run?.id === run.id) track("deploy_run_retried", { ...runProperties(view.run), step: run.failure?.step ?? "unknown", code: run.failure?.code ?? "unknown" });
                 })} disabled={working}>
                   <RiRefreshLine data-icon="inline-start" />{t("retry")}</Button> : null}
-              {step === 4 && run && runView?.admin?.password ? <Button onClick={() => void act(() => api.passwordSaved(accountId, run.id))} disabled={working}>
+              {step === 4 && run && runView?.admin?.password ? <Button onClick={() => void act(() => api.passwordSaved(accountId, run.id), () => track("deploy_password_saved"))} disabled={working}>
                 <RiCheckLine data-icon="inline-start" />{t("passwordSaved")}</Button> : null}
               {step === 4 && run && !runView?.admin?.password ? <Button disabled={working}
-                onClick={() => void act(() => api.dismiss(accountId, run.id), () => { setStep(1); void loadAccount(accountId); })}>
+                onClick={() => void act(() => api.dismiss(accountId, run.id), () => { track("deploy_run_finished", { mode: runMode(run) }); setStep(1); void loadAccount(accountId); })}>
                 {t("finish")}<RiArrowRightLine data-icon="inline-end" /></Button> : null}
             </div>
             </AutoTransition>

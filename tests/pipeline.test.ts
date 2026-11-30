@@ -165,6 +165,7 @@ describe("one-click installation", () => {
     const done = await runToEnd(installRun(artifact), deps(account.client, artifact));
 
     expect(done.phase).toBe("succeeded");
+    expect(done.steps.every(step => step.attempts! >= 1 && step.executionMs === 0)).toBe(true);
     expect(done.steps.map(step => [step.id, step.status])).toEqual([
       ["verify", "done"], ["database", "done"], ["kv", "done"], ["migrate", "done"], ["worker", "done"],
       ["schedules", "done"], ["subdomain", "done"], ["domain", "skipped"], ["analytics", "done"], ["health", "done"]
@@ -210,9 +211,11 @@ describe("one-click installation", () => {
     const failed = await runToEnd(installRun(artifact), d);
     expect(failed.phase).toBe("failed");
     expect(failed.failure?.step).toBe("worker");
+    expect(failed.steps.find(step => step.id === "worker")?.attempts).toBe(1);
 
     const done = await runToEnd(retryRun(failed, 2_000), d);
     expect(done.phase).toBe("succeeded");
+    expect(done.steps.find(step => step.id === "worker")?.attempts).toBe(2);
     expect(account.calls.filter(call => call === "createD1" || call === "createKv")).toEqual(["createD1", "createKv"]);
   });
 

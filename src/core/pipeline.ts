@@ -38,6 +38,9 @@ export interface StepNote {
 export interface PipelineStep {
   id: PipelineStepId;
   status: StepStatus;
+  /** Accumulated server-side execution time, excluding gaps between advances. */
+  executionMs?: number;
+  attempts?: number;
   note?: StepNote;
 }
 
@@ -167,7 +170,7 @@ export function retryRun(run: PipelineRun, now: number): PipelineRun {
   }
   return {
     ...run, phase: "running", updatedAt: now, failure: undefined,
-    steps: run.steps.map(step => step.status === "failed" ? { id: step.id, status: "pending" } : step)
+    steps: run.steps.map(step => step.status === "failed" ? { ...step, status: "pending", note: undefined } : step)
   };
 }
 
@@ -189,6 +192,8 @@ export async function advanceRun(run: PipelineRun, deps: PipelineDeps): Promise<
   const step = run.steps[index]!;
   const ctx = new StepContext(run, deps);
   let result: StepResult;
+  const started = deps.now();
+  const timing = () => ({ executionMs: (step.executionMs ?? 0) + Math.max(0, deps.now() - started), attempts: (step.attempts ?? 0) + 1 });
   try {
     result = await ctx.execute(step.id);
   } catch (error) {
@@ -198,15 +203,15 @@ export async function advanceRun(run: PipelineRun, deps: PipelineDeps): Promise<
     return {
       ...run, phase: "failed", updatedAt: deps.now(), state: { ...ctx.state },
       steps: run.steps.map((item, i) => i === index
-        ? { id: item.id, status: "failed", note: { code: rolledBack ? "ROLLED_BACK" : code, message } } : item),
+        ? { id: item.id, status: "failed", ...timing(), note: { code: rolledBack ? "ROLLED_BACK" : code, message } } : item),
       failure: { step: step.id, code: rolledBack ? "ROLLED_BACK" : code, message }
     };
   }
   const state = { ...ctx.state, ...(result.state ?? {}) };
   const steps = run.steps.map((item, i) => {
     if (i !== index) return item;
-    if (result.status === "again") return { id: item.id, status: "pending" as const, ...(result.note ? { note: result.note } : {}) };
-    return { id: item.id, status: result.status, ...(result.note ? { note: result.note } : {}) };
+    if (result.status === "again") return { id: item.id, status: "pending" as const, ...timing(), ...(result.note ? { note: result.note } : {}) };
+    return { id: item.id, status: result.status, ...timing(), ...(result.note ? { note: result.note } : {}) };
   });
   // "Nothing to do" short-circuit: an update to the commit already deployed.
   // Nothing to upload when the installation already runs this commit; configuration

@@ -247,7 +247,12 @@ pipelineRoutes.post("/:accountId/run/advance", async c => {
   }
   const settled = run.phase === "running" && next.phase !== "running" &&
     stored.run?.id === next.id && stored.run.phase === next.phase && stored.run.updatedAt === next.updatedAt;
-  return c.json({ ...await publicRun(c.env, stored), settled }, 200, NO_STORE);
+  // Only the request that committed these transitions reports them, even when
+  // a different tab has a stale view of the same run.
+  const settledStepIds = stored.run?.id === next.id && stored.run.updatedAt === next.updatedAt
+    ? next.steps.filter((step, i) => run.steps[i]?.status === "pending" && step.status !== "pending").map(step => step.id)
+    : [];
+  return c.json({ ...await publicRun(c.env, stored), settled, settledStepIds }, 200, NO_STORE);
 });
 
 pipelineRoutes.post("/:accountId/run/retry", async c => {

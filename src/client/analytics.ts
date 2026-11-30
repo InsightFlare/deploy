@@ -1,8 +1,9 @@
+import type { EventProperties } from "./analytics-properties";
+
 const TRACKER_URL = "https://insight.ravelloh.com/script.js?siteId=92fc3d90-965a-45df-b48e-2db4b0e76855";
 const OAUTH_PENDING = "ifd:analytics:oauth-pending";
 const PLAN_DEDUPE_MS = 30 * 60_000;
 
-type EventProperties = Record<string, string>;
 type Tracker = { track(name: string, properties?: EventProperties): void };
 type AnalyticsWindow = Window & { insightflare?: Tracker };
 
@@ -37,7 +38,7 @@ export function track(name: string, properties?: EventProperties) {
   else send(name, properties);
 }
 
-export function trackPlan(mode: "install" | "update" | "configure" | "uninstall", accountId: string, artifactDigest: string) {
+export function trackPlan(mode: "install" | "update" | "configure" | "uninstall", accountId: string, artifactDigest: string, properties?: EventProperties) {
   if (window.location.hostname !== "deploy.insightflare.net") return;
   const key = `ifd:analytics:plan:${mode}:${accountId}:${artifactDigest}`;
   const now = Date.now();
@@ -48,21 +49,29 @@ export function trackPlan(mode: "install" | "update" | "configure" | "uninstall"
     if (Number(window.sessionStorage.getItem(key)) > cutoff) return;
     window.sessionStorage.setItem(key, String(now));
   } catch { /* The in-memory record still covers wizard navigation. */ }
-  track(`deploy_${mode}_plan_ready`);
+  track(`deploy_${mode}_plan_ready`, properties);
 }
 
-export function trackOAuthStart() {
+export function trackOAuthStart(reason: "initial" | "reader_scope" | "reconnect" = "initial") {
   if (window.location.hostname !== "deploy.insightflare.net") return;
-  try { window.sessionStorage.setItem(OAUTH_PENDING, "1"); } catch { /* Storage may be blocked. */ }
-  track("deploy_oauth_started");
+  try { window.sessionStorage.setItem(OAUTH_PENDING, JSON.stringify({ reason, startedAt: Date.now() })); } catch { /* Storage may be blocked. */ }
+  track("deploy_oauth_started", { reason });
 }
 
 export function trackOAuthCallback(connected: boolean) {
   const params = new URLSearchParams(window.location.search);
   if (!params.has("error") && params.get("connected") !== "1") return;
+  let saved: string | null;
   try {
-    if (!window.sessionStorage.getItem(OAUTH_PENDING)) return;
+    saved = window.sessionStorage.getItem(OAUTH_PENDING);
+    if (!saved) return;
     window.sessionStorage.removeItem(OAUTH_PENDING);
   } catch { return; }
-  if (connected && params.get("connected") === "1") track("deploy_oauth_connected");
+  const properties: EventProperties = {};
+  try {
+    const attempt = JSON.parse(saved);
+    if (["initial", "reader_scope", "reconnect"].includes(attempt.reason)) properties.reason = attempt.reason;
+    if (Number.isFinite(attempt.startedAt)) properties.elapsed_ms = Math.max(0, Date.now() - attempt.startedAt);
+  } catch { /* Legacy marker or unavailable timing. */ }
+  track(connected && params.get("connected") === "1" ? "deploy_oauth_connected" : "deploy_oauth_failed", properties);
 }

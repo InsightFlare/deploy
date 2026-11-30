@@ -19,6 +19,7 @@ export interface RunView {
 
 interface AdvanceView extends RunView {
   settled: boolean;
+  settledStepIds?: import("../core/pipeline").PipelineStepId[];
 }
 
 export class ApiError extends Error {
