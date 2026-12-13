@@ -338,6 +338,22 @@ describe("one-click update", () => {
     expect(account.client.d1ApplyVerifiedMigration).not.toHaveBeenCalled();
   });
 
+  it.each([1, 2])("only seeds a unique existing custom domain when workers.dev is disabled (%i domains)", async count => {
+    const artifact = await release(1);
+    artifact.migrations[0]!.name = "0056_oauth_client_bindings.sql";
+    const account = fakeAccount({ subdomain: null });
+    vi.mocked(account.client.workerDomains).mockResolvedValue(Array.from({ length: count }, (_, i) =>
+      ({ hostname: "stats" + i + ".example.org", zoneId: "a".repeat(32), zoneName: "example.org" })));
+    const run = createRun({ id: "upgrade", intent: "update", accountId, sourceSha,
+      artifactDigest: artifact.manifest.artifactDigest, legacyAdoptionApproved: false, now: 0 });
+    run.state.databaseId = "8a6f8ac3-8972-4f25-80d1-40ce170a1da9";
+    run.steps = run.steps.map(step => step.id === "health" ? step : { ...step, status: "done" });
+    const done = await runToEnd(run, deps(account.client, artifact));
+    expect(done.phase).toBe("succeeded");
+    if (count === 1) expect(account.client.d1SeedInstance).toHaveBeenCalledWith(accountId, run.state.databaseId, "https://stats0.example.org");
+    else expect(account.client.d1SeedInstance).not.toHaveBeenCalled();
+  });
+
   it("rolls back to the previous version when the new one never becomes healthy", async () => {
     const artifact = await release(1);
     const account = fakeAccount();

@@ -573,19 +573,22 @@ class StepContext {
   }
 
   private async health(rollbackOnFailure: boolean): Promise<StepResult> {
-    const url = this.state.workerUrl ?? this.state.customUrl;
+    const database = this.state.databaseId;
+    const seed = database && (await this.loadRelease()).migrations.some(m => m.name === "0056_oauth_client_bindings.sql");
+    const known = this.state.workerUrl ?? this.state.customUrl;
+    const domains = seed && this.run.intent === "update" && !this.run.customDomain
+      ? await this.client.workerDomains(this.account, INSTALL_NAMES.worker) : [];
+    const uniqueDomain = domains.length === 1 ? "https://" + domains[0]!.hostname : undefined;
+    const url = known ?? uniqueDomain;
     if (!url) return { status: "skipped", note: { code: "NO_PUBLIC_URL" } };
     if (await this.deps.checkHealth(url)) {
-      const database = this.state.databaseId;
-      if (database && (await this.loadRelease()).migrations.some(m => m.name === "0056_oauth_client_bindings.sql")) {
+      if (database && seed) {
         // An explicitly attached domain takes priority. A failed attachment
         // must not silently bind the installation to the fallback address.
         let origin = this.state.customUrl;
         if (!this.run.customDomain && this.run.intent === "install") origin = url;
         if (!this.run.customDomain && this.run.intent === "update") {
-          const domains = await this.client.workerDomains(this.account, INSTALL_NAMES.worker);
-          if (domains.length === 1) origin = "https://" + domains[0]!.hostname;
-          if (domains.length === 0) origin = url;
+          origin = domains.length === 0 ? url : uniqueDomain;
         }
         if (origin && (origin === url || await this.deps.checkHealth(origin))) {
           await this.client.d1SeedInstance(this.account, database, origin);
@@ -599,7 +602,7 @@ class StepContext {
     if (attempts < HEALTH_ATTEMPTS) {
       return { status: "again", note: { code: "WAITING", params: { attempt: attempts, total: HEALTH_ATTEMPTS } }, state: { healthAttempts: attempts } };
     }
-    if (!rollbackOnFailure) {
+    if (!rollbackOnFailure || !known) {
       // A brand-new workers.dev hostname can take a while to propagate.
       return { status: "warning", note: { code: "HEALTH_TIMEOUT", params: { url } }, state: { healthAttempts: attempts } };
     }
