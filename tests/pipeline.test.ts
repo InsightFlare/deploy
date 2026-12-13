@@ -88,6 +88,7 @@ function fakeAccount(options: { domainConflict?: boolean; analyticsEngineEnabled
       return { accountId, databaseId: id, bookmark: "",
         tableNames: [...(db.applied ? ["d1_migrations"] : []), ...db.extraTables], appliedNames: db.applied ? [...db.applied] : null };
     }),
+    d1SeedInstance: vi.fn(async () => {}),
     d1TableHasRows: vi.fn(async (_a: string, id: string) => Boolean(databases.find(item => item.uuid === id)?.hasUsers)),
     d1InitializeDatabase: vi.fn(async () => { throw new Error("Unexpected database initialization"); }),
     d1ApplyVerifiedMigration: vi.fn(async (_a: string, id: string, migration: { name: string }) => {
@@ -489,6 +490,33 @@ describe("custom domain", () => {
   const withDomain = (artifact: ReleaseArtifact) => createRun({ id: "run-domain", intent: "install", accountId, sourceSha,
     artifactDigest: artifact.manifest.artifactDigest, legacyAdoptionApproved: false, now: 0,
     customDomain: { zoneId: "f".repeat(32), zoneName: "example.com", hostname: "insight.example.com" } });
+
+  it.each([false, true])("initializes a compatible release with the checked address, custom=%s", async custom => {
+    const artifact = await release(1);
+    artifact.migrations[0]!.name = "0056_oauth_client_bindings.sql";
+    artifact.manifest.files[0]!.path = "migrations/" + artifact.migrations[0]!.name;
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    const done = await runToEnd(custom ? withDomain(artifact) : installRun(artifact), deps(account.client, artifact));
+    expect(done.phase).toBe("succeeded");
+    expect(account.client.d1SeedInstance).toHaveBeenCalledWith(accountId, done.state.databaseId,
+      custom ? "https://insight.example.com" : "https://insightflare.acme.workers.dev");
+  });
+
+  it("retries a failed address seed without provisioning resources again", async () => {
+    const artifact = await release(1);
+    artifact.migrations[0]!.name = "0056_oauth_client_bindings.sql";
+    artifact.manifest.files[0]!.path = "migrations/" + artifact.migrations[0]!.name;
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    const d = deps(account.client, artifact);
+    vi.mocked(account.client.d1SeedInstance).mockRejectedValueOnce(new Error("write failed"));
+    const failed = await runToEnd(installRun(artifact), d);
+    expect(failed.phase).toBe("failed");
+    expect(failed.failure?.step).toBe("health");
+    const done = await runToEnd(retryRun(failed, 2_000), d);
+    expect(done.phase).toBe("succeeded");
+    expect(account.client.d1SeedInstance).toHaveBeenCalledTimes(2);
+    expect(account.client.createD1Database).toHaveBeenCalledTimes(1);
+  });
 
   it("attaches the chosen hostname during installation", async () => {
     const artifact = await release(1);
