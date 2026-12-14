@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   RiCloudLine, RiServerLine, RiFileList3Line, RiRocketLine, RiFlagLine,
   RiShieldCheckLine, RiArrowLeftLine, RiArrowRightLine, RiGlobalLine, RiMoonLine, RiSunLine,
-  RiComputerLine, RiArrowDownSLine, RiCheckLine, RiLoader4Line, RiLogoutBoxRLine, RiRefreshLine, RiDeleteBinLine
+  RiComputerLine, RiArrowDownSLine, RiCheckLine, RiLoader4Line, RiLogoutBoxRLine, RiRefreshLine, RiDeleteBinLine, RiStarLine, RiExternalLinkLine
 } from "@remixicon/react";
 import type { UninstallPlan } from "../core/uninstall";
 import { Button } from "@insightflare/ui/button";
@@ -419,6 +419,9 @@ export function App() {
                 <RiLogoutBoxRLine data-icon="inline-start" />{t("disconnect")}</Button> : null}
               {step === 1 || step === 2 ? <Button variant="outline" onClick={() => { if (uninstallPlan) { setUninstallPlan(null); setUninstallConfirm(""); if (run?.phase === "failed") setStep(3); } else setStep(s => s - 1); }} disabled={working || uninstallLoading}>
                 <RiArrowLeftLine data-icon="inline-start" />{t("back")}</Button> : null}
+              {step === 4 && run && run.intent !== "uninstall" && !runView?.admin?.password ? <Button variant="outline" disabled={working}
+                onClick={() => void act(() => api.dismiss(accountId, run.id), () => { track("deploy_run_finished", { mode: runMode(run) }); setStep(1); void loadAccount(accountId); })}>
+                <RiArrowLeftLine data-icon="inline-start" />{t("returnToAccount")}</Button> : null}
               {step === 3 && run?.phase === "failed" && run.intent !== "uninstall" ? <Button variant="outline" disabled={working}
                 onClick={() => void act(() => api.dismiss(accountId, run.id), () => { track("deploy_run_dismissed", { mode: runMode(run), phase: run.phase }); setStep(2); void loadAccount(accountId); })}>
                 {t("startOver")}</Button> : null}
@@ -469,7 +472,12 @@ export function App() {
                   <RiRefreshLine data-icon="inline-start" />{t("retry")}</Button> : null}
               {step === 4 && run && runView?.admin?.password ? <Button onClick={() => void act(() => api.passwordSaved(accountId, run.id), () => track("deploy_password_saved"))} disabled={working}>
                 <RiCheckLine data-icon="inline-start" />{t("passwordSaved")}</Button> : null}
-              {step === 4 && run && !runView?.admin?.password ? <Button disabled={working}
+              {step === 4 && run && run.intent !== "uninstall" && !runView?.admin?.password ? <Button asChild>
+                <a href="https://github.com/RavelloH/InsightFlare" target="_blank" rel="noreferrer"
+                  onClick={() => track("deploy_star_clicked", { mode: runMode(run) })}>
+                  <RiStarLine data-icon="inline-start" />{t("starOnGitHub")}<RiExternalLinkLine data-icon="inline-end" />
+                </a></Button> : null}
+              {step === 4 && run && run.intent === "uninstall" && !runView?.admin?.password ? <Button disabled={working}
                 onClick={() => void act(() => api.dismiss(accountId, run.id), () => { track("deploy_run_finished", { mode: runMode(run) }); setStep(1); void loadAccount(accountId); })}>
                 {t("finish")}<RiArrowRightLine data-icon="inline-end" /></Button> : null}
             </div>

@@ -16,9 +16,10 @@ import { AutoResizer } from "@insightflare/ui/auto-resizer";
 import { AutoTransition } from "@insightflare/ui/auto-transition";
 import type { Account, AccountOverview, PipelineRun, PipelineStep, RunView, Session } from "./api";
 import { isHostname } from "../lib/hostname";
+import { runMode } from "./analytics-properties";
 import { ANALYTICS_ENGINE_URL, CLOUDFLARE_WORKER_URL, CONNECT_URL } from "./api";
 import { ConfirmOperation, CopyValue, Eyebrow, Notice, shortSha, type Translate } from "./ui";
-import { trackOAuthStart } from "./analytics";
+import { track, trackOAuthStart } from "./analytics";
 
 type TMaybe = (key: string, params?: Record<string, string | number>) => string | null;
 
@@ -430,7 +431,7 @@ export function DoneStep({ t, run, admin, accountId }: {
   }
   return <div className="space-y-6">
     <Notice tone="success"
-      action={url ? <Button asChild><a href={url} target="_blank" rel="noreferrer"><RiExternalLinkLine data-icon="inline-start" />{t("openDashboard")}</a></Button> : undefined}>
+      action={url ? <Button asChild><a href={url} target="_blank" rel="noreferrer" onClick={() => track("deploy_dashboard_opened", { mode: runMode(run) })}><RiExternalLinkLine data-icon="inline-start" />{t("openDashboard")}</a></Button> : undefined}>
       {t("doneDesc", { sha: shortSha(run.sourceSha) })}
       {url ? <span className="deploy-mono block pt-1">{url}</span> : null}
     </Notice>

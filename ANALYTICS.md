@@ -13,6 +13,7 @@ The existing install/update/configure/uninstall funnel event names are retained.
 | `deploy_{mode}_succeeded`, `deploy_run_failed` | Run outcome, domain and AE reader results, Worker activation/upload indicators, migration count, warnings, health retries, rollback, elapsed_ms and execution_ms. Failure also includes the failed step and code. |
 | `deploy_run_retried` | Retry accepted, previous failed step/code. |
 | `deploy_start_failed`, `deploy_advance_failed`, `deploy_uninstall_preview_failed` | API failures before/around execution, controlled error code and HTTP status. |
+| `deploy_star_clicked`, `deploy_dashboard_opened` | Clicks on the GitHub repository or deployed instance from the success screen; mode only. A repository click does not prove a star was added. |
 | `deploy_run_dismissed`, `deploy_run_finished`, `deploy_password_saved` | Successful wizard actions; no credentials are included. |
 
 All durations are milliseconds, with JSON numeric values. Run elapsed_ms spans

@@ -178,6 +178,8 @@ deploy:
   followWorkersDev: "Add a custom domain to the insightflare Worker, or register a workers.dev subdomain, in the Cloudflare dashboard."
   followHealth: "The address did not respond yet. Give it a few minutes, then open it."
   openCloudflare: "Open Cloudflare dashboard"
+  returnToAccount: "Return to accounts"
+  starOnGitHub: "Star on GitHub"
   finish: "Finish"
   updateSafetyConfigure: "Only the changes listed above are applied; no new version is uploaded and InsightFlare keeps serving traffic."
   confirmUpdateNoMigrationDesc: "A new version is uploaded and switched on after it is verified; if it fails its health check, the previous version is restored. InsightFlare keeps serving traffic during the update."

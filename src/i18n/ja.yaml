@@ -178,6 +178,8 @@ deploy:
   followWorkersDev: "Cloudflare ダッシュボードで insightflare Worker にカスタムドメインを追加するか、workers.dev サブドメインを登録してください。"
   followHealth: "アドレスはまだ応答していません。数分待ってから開いてください。"
   openCloudflare: "Cloudflare ダッシュボードを開く"
+  returnToAccount: "アカウント選択に戻る"
+  starOnGitHub: "Star on GitHub"
   finish: "完了"
   updateSafetyConfigure: "上記の変更だけを適用します。新しいバージョンはアップロードされず、InsightFlare はそのままトラフィックを処理し続けます。"
   confirmUpdateNoMigrationDesc: "新しいバージョンをアップロードし、検証後に切り替えます。ヘルスチェックに失敗した場合は以前のバージョンに戻します。更新中も InsightFlare はトラフィックを処理し続けます。"

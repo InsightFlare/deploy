@@ -181,6 +181,8 @@ export interface AppMessages {
     "followWorkersDev": string;
     "followHealth": string;
     "openCloudflare": string;
+    "returnToAccount": string;
+    "starOnGitHub": string;
     "finish": string;
     "updateSafetyConfigure": string;
     "confirmUpdateNoMigrationDesc": string;
@@ -407,6 +409,8 @@ const enMessages: AppMessages = {
     "followWorkersDev": "Add a custom domain to the insightflare Worker, or register a workers.dev subdomain, in the Cloudflare dashboard.",
     "followHealth": "The address did not respond yet. Give it a few minutes, then open it.",
     "openCloudflare": "Open Cloudflare dashboard",
+    "returnToAccount": "Return to accounts",
+    "starOnGitHub": "Star on GitHub",
     "finish": "Finish",
     "updateSafetyConfigure": "Only the changes listed above are applied; no new version is uploaded and InsightFlare keeps serving traffic.",
     "confirmUpdateNoMigrationDesc": "A new version is uploaded and switched on after it is verified; if it fails its health check, the previous version is restored. InsightFlare keeps serving traffic during the update.",
@@ -633,6 +637,8 @@ const zhMessages: AppMessages = {
     "followWorkersDev": "在 Cloudflare 控制台为 insightflare Worker 绑定自定义域名，或注册 workers.dev 子域名。",
     "followHealth": "地址暂时还没有响应，请过几分钟再打开。",
     "openCloudflare": "打开 Cloudflare 控制台",
+    "returnToAccount": "返回账号选择",
+    "starOnGitHub": "Star on GitHub",
     "finish": "完成",
     "updateSafetyConfigure": "只会执行上面列出的配置，不会上传新版本，InsightFlare 持续正常提供服务。",
     "confirmUpdateNoMigrationDesc": "会上传新版本并在校验通过后切换；如果健康检查失败，会恢复到之前的版本。更新期间 InsightFlare 会继续正常提供服务。",
@@ -859,6 +865,8 @@ const zh_twMessages: AppMessages = {
     "followWorkersDev": "在 Cloudflare 控制台為 insightflare Worker 綁定自訂網域，或註冊 workers.dev 子網域。",
     "followHealth": "網址暫時還沒有回應，請過幾分鐘再開啟。",
     "openCloudflare": "開啟 Cloudflare 控制台",
+    "returnToAccount": "返回帳號選擇",
+    "starOnGitHub": "Star on GitHub",
     "finish": "完成",
     "updateSafetyConfigure": "只會執行上面列出的設定，不會上傳新版本，InsightFlare 持續正常提供服務。",
     "confirmUpdateNoMigrationDesc": "會上傳新版本並在校驗通過後切換；如果健康檢查失敗，會恢復到之前的版本。更新期間 InsightFlare 會繼續正常提供服務。",
@@ -1085,6 +1093,8 @@ const jaMessages: AppMessages = {
     "followWorkersDev": "Cloudflare ダッシュボードで insightflare Worker にカスタムドメインを追加するか、workers.dev サブドメインを登録してください。",
     "followHealth": "アドレスはまだ応答していません。数分待ってから開いてください。",
     "openCloudflare": "Cloudflare ダッシュボードを開く",
+    "returnToAccount": "アカウント選択に戻る",
+    "starOnGitHub": "Star on GitHub",
     "finish": "完了",
     "updateSafetyConfigure": "上記の変更だけを適用します。新しいバージョンはアップロードされず、InsightFlare はそのままトラフィックを処理し続けます。",
     "confirmUpdateNoMigrationDesc": "新しいバージョンをアップロードし、検証後に切り替えます。ヘルスチェックに失敗した場合は以前のバージョンに戻します。更新中も InsightFlare はトラフィックを処理し続けます。",

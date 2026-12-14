@@ -178,6 +178,8 @@ deploy:
   followWorkersDev: "在 Cloudflare 控制台為 insightflare Worker 綁定自訂網域，或註冊 workers.dev 子網域。"
   followHealth: "網址暫時還沒有回應，請過幾分鐘再開啟。"
   openCloudflare: "開啟 Cloudflare 控制台"
+  returnToAccount: "返回帳號選擇"
+  starOnGitHub: "Star on GitHub"
   finish: "完成"
   updateSafetyConfigure: "只會執行上面列出的設定，不會上傳新版本，InsightFlare 持續正常提供服務。"
   confirmUpdateNoMigrationDesc: "會上傳新版本並在校驗通過後切換；如果健康檢查失敗，會恢復到之前的版本。更新期間 InsightFlare 會繼續正常提供服務。"
