@@ -88,6 +88,7 @@ function fakeAccount(options: { domainConflict?: boolean; analyticsEngineEnabled
       return { accountId, databaseId: id, bookmark: "",
         tableNames: [...(db.applied ? ["d1_migrations"] : []), ...db.extraTables], appliedNames: db.applied ? [...db.applied] : null };
     }),
+    d1SeedInstance: vi.fn(async () => {}),
     d1TableHasRows: vi.fn(async (_a: string, id: string) => Boolean(databases.find(item => item.uuid === id)?.hasUsers)),
     d1InitializeDatabase: vi.fn(async () => { throw new Error("Unexpected database initialization"); }),
     d1ApplyVerifiedMigration: vi.fn(async (_a: string, id: string, migration: { name: string }) => {
@@ -276,10 +277,14 @@ describe("one-click update", () => {
     const done = await runToEnd(run, deps(account.client, artifact));
     expect(done.phase).toBe("succeeded");
     expect(done.steps.slice(1).every(step => step.status === "skipped")).toBe(true);
+    expect(account.client.d1SeedInstance).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("repairs missing v0.8 bindings (same SHA: %s) without replacing existing resources", async (sameSha) => {
+  it.each([[true, false], [false, false], [true, true], [false, true]])("repairs missing v0.8 bindings (same SHA: %s, instance support: %s) without replacing existing resources", async (sameSha, supportsInstance) => {
     const artifact = await release(1);
+    const migration = supportsInstance ? "0056_oauth_client_bindings.sql" : "0001_t0.sql";
+    artifact.migrations[0]!.name = migration;
+    artifact.manifest.files[0]!.path = "migrations/" + migration;
     const declared = artifact.manifest.config.bindings as { analyticsEngine: Array<{ binding: string; dataset: string }> };
     declared.analyticsEngine.push({ binding: "INVOCATION_METRICS", dataset: "insightflare_invocation_metrics" });
     const account = fakeAccount({ analyticsEngineEnabled: true });
@@ -297,6 +302,7 @@ describe("one-click update", () => {
       { name: "INSIGHTFLARE_DEPLOYMENT_SHA", type: "plain_text", text: sameSha ? sourceSha : "b".repeat(40) }
     ];
     account.workers.set("insightflare", oldBindings);
+    account.client.workerInfo.mockResolvedValue({ id: "f".repeat(32), name: "insightflare", subdomain: { enabled: true } });
     const old: WorkerVersion = { id: oldId, migration_tag: "v1", bindings: oldBindings };
     let candidate: WorkerVersion;
     let live = oldId;
@@ -316,7 +322,7 @@ describe("one-click update", () => {
       return deployments();
     });
     account.client.d1MigrationSnapshot.mockResolvedValue({ accountId, databaseId: dbId, bookmark: "",
-      tableNames: ["d1_migrations"], appliedNames: ["0001_t0.sql"] });
+      tableNames: ["d1_migrations"], appliedNames: [migration] });
     const overview = await accountOverview({ client: account.client, accountId,
       observed: { kind: "managed", accountId, workerName: "insightflare", deployedSha: sameSha ? sourceSha : "b".repeat(40),
         bindings: { database: true, kv: true, ingest: true }, issues: [] },
@@ -328,27 +334,53 @@ describe("one-click update", () => {
     expect(reviewDecision(overview, true, form)).toMatchObject({ available: true, blocked: false, mode: "update", repairBindings: true });
     const run = createRun({ id: "repair", intent: "update", accountId, sourceSha, artifactDigest: artifact.manifest.artifactDigest,
       legacyAdoptionApproved: false, now: 0 });
-    const done = await runToEnd(run, deps(account.client, artifact));
+    const d = deps(account.client, artifact);
+    const done = await runToEnd(run, d);
     expect(done.phase).toBe("succeeded");
     expect(live).toBe(newId);
+    if (supportsInstance) {
+      expect(account.client.d1SeedInstance).toHaveBeenCalledExactlyOnceWith(accountId, dbId, "https://insightflare.acme.workers.dev");
+      expect(d.checkHealth).toHaveBeenCalledBefore(account.client.d1SeedInstance);
+    } else {
+      expect(account.client.d1SeedInstance).not.toHaveBeenCalled();
+    }
     expect(account.workers.get("insightflare")).toContainEqual({ type: "analytics_engine", name: "INVOCATION_METRICS", dataset: "insightflare_invocation_metrics" });
     expect(account.workers.get("insightflare")).toContainEqual({ name: "CUSTOM", type: "plain_text", text: "preserved" });
     expect(account.client.createAccountToken).not.toHaveBeenCalled();
     expect(account.client.d1ApplyVerifiedMigration).not.toHaveBeenCalled();
   });
 
+  it.each([1, 2])("only seeds a unique existing custom domain when workers.dev is disabled (%i domains)", async count => {
+    const artifact = await release(1);
+    artifact.migrations[0]!.name = "0056_oauth_client_bindings.sql";
+    const account = fakeAccount({ subdomain: null });
+    vi.mocked(account.client.workerDomains).mockResolvedValue(Array.from({ length: count }, (_, i) =>
+      ({ hostname: "stats" + i + ".example.org", zoneId: "a".repeat(32), zoneName: "example.org" })));
+    const run = createRun({ id: "upgrade", intent: "update", accountId, sourceSha,
+      artifactDigest: artifact.manifest.artifactDigest, legacyAdoptionApproved: false, now: 0 });
+    run.state.databaseId = "8a6f8ac3-8972-4f25-80d1-40ce170a1da9";
+    run.steps = run.steps.map(step => step.id === "health" ? step : { ...step, status: "done" });
+    const done = await runToEnd(run, deps(account.client, artifact));
+    expect(done.phase).toBe("succeeded");
+    if (count === 1) expect(account.client.d1SeedInstance).toHaveBeenCalledWith(accountId, run.state.databaseId, "https://stats0.example.org");
+    else expect(account.client.d1SeedInstance).not.toHaveBeenCalled();
+  });
+
   it("rolls back to the previous version when the new one never becomes healthy", async () => {
     const artifact = await release(1);
     const account = fakeAccount();
+    artifact.migrations[0]!.name = "0056_oauth_client_bindings.sql";
+    artifact.manifest.files[0]!.path = "migrations/" + artifact.migrations[0]!.name;
     const run: PipelineRun = {
       ...createRun({ id: "run-3", intent: "update", accountId, sourceSha, artifactDigest: artifact.manifest.artifactDigest, legacyAdoptionApproved: false, now: 0 }),
-      state: { previousVersionId: "023e105f-2a42-4f8b-a1c1-73f6a2a30c0f", workerUrl: "https://insightflare.acme.workers.dev" }
+      state: { databaseId: "8a6f8ac3-8972-4f25-80d1-40ce170a1da9", previousVersionId: "023e105f-2a42-4f8b-a1c1-73f6a2a30c0f", workerUrl: "https://insightflare.acme.workers.dev" }
     };
     run.steps = run.steps.map(step => step.id === "health" ? step : { ...step, status: "done" });
     const done = await runToEnd(run, deps(account.client, artifact, false));
     expect(done.phase).toBe("failed");
     expect(done.failure?.code).toBe("ROLLED_BACK");
     expect(done.state.rolledBack).toBe(true);
+    expect(account.client.d1SeedInstance).not.toHaveBeenCalled();
     expect(account.client.createWorkerDeployment).toHaveBeenCalledWith(accountId, "insightflare", "023e105f-2a42-4f8b-a1c1-73f6a2a30c0f", expect.any(String));
     expect(() => retryRun(done, 5)).toThrow();
   });
@@ -489,6 +521,33 @@ describe("custom domain", () => {
   const withDomain = (artifact: ReleaseArtifact) => createRun({ id: "run-domain", intent: "install", accountId, sourceSha,
     artifactDigest: artifact.manifest.artifactDigest, legacyAdoptionApproved: false, now: 0,
     customDomain: { zoneId: "f".repeat(32), zoneName: "example.com", hostname: "insight.example.com" } });
+
+  it.each([false, true])("initializes a compatible release with the checked address, custom=%s", async custom => {
+    const artifact = await release(1);
+    artifact.migrations[0]!.name = "0056_oauth_client_bindings.sql";
+    artifact.manifest.files[0]!.path = "migrations/" + artifact.migrations[0]!.name;
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    const done = await runToEnd(custom ? withDomain(artifact) : installRun(artifact), deps(account.client, artifact));
+    expect(done.phase).toBe("succeeded");
+    expect(account.client.d1SeedInstance).toHaveBeenCalledWith(accountId, done.state.databaseId,
+      custom ? "https://insight.example.com" : "https://insightflare.acme.workers.dev");
+  });
+
+  it("retries a failed address seed without provisioning resources again", async () => {
+    const artifact = await release(1);
+    artifact.migrations[0]!.name = "0056_oauth_client_bindings.sql";
+    artifact.manifest.files[0]!.path = "migrations/" + artifact.migrations[0]!.name;
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    const d = deps(account.client, artifact);
+    vi.mocked(account.client.d1SeedInstance).mockRejectedValueOnce(new Error("write failed"));
+    const failed = await runToEnd(installRun(artifact), d);
+    expect(failed.phase).toBe("failed");
+    expect(failed.failure?.step).toBe("health");
+    const done = await runToEnd(retryRun(failed, 2_000), d);
+    expect(done.phase).toBe("succeeded");
+    expect(account.client.d1SeedInstance).toHaveBeenCalledTimes(2);
+    expect(account.client.createD1Database).toHaveBeenCalledTimes(1);
+  });
 
   it("attaches the chosen hostname during installation", async () => {
     const artifact = await release(1);

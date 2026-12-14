@@ -93,7 +93,7 @@ export const HEALTH_ATTEMPTS = 8;
 export const UNINSTALL_STEPS: UninstallStepId[] = ["removeWorker", "removeDomains", "removeDatabase", "removeKv", "verifyRemoval"];
 
 export type PipelineClient = Pick<CloudflareClient,
-  | "requireAccount" | "workerNames" | "settings" | "workerExists" | "analyticsEngineStatus" | "d1Databases" | "d1MigrationSnapshot" | "d1ApplyVerifiedMigration" | "d1InitializeDatabase" | "d1TableHasRows"
+  | "requireAccount" | "workerNames" | "settings" | "workerExists" | "analyticsEngineStatus" | "d1Databases" | "d1MigrationSnapshot" | "d1ApplyVerifiedMigration" | "d1InitializeDatabase" | "d1TableHasRows" | "d1SeedInstance"
   | "createD1Database" | "kvNamespaces" | "createKvNamespace" | "uploadWorkerAssets" | "uploadNewWorkerScript"
   | "putWorkerSchedules" | "workersSubdomain" | "enableWorkerSubdomain" | "putWorkerSecret"
   | "accountTokenPermissionGroups" | "createAccountToken" | "workerDomains" | "attachWorkerDomain" | "zones" | "workerInfo" | "workerDeployments"
@@ -573,14 +573,36 @@ class StepContext {
   }
 
   private async health(rollbackOnFailure: boolean): Promise<StepResult> {
-    const url = this.state.workerUrl ?? this.state.customUrl;
+    const database = this.state.databaseId;
+    const seed = database && (await this.loadRelease()).migrations.some(m => m.name === "0056_oauth_client_bindings.sql");
+    const known = this.state.workerUrl ?? this.state.customUrl;
+    const domains = seed && this.run.intent === "update" && !this.run.customDomain
+      ? await this.client.workerDomains(this.account, INSTALL_NAMES.worker) : [];
+    const uniqueDomain = domains.length === 1 ? "https://" + domains[0]!.hostname : undefined;
+    const url = known ?? uniqueDomain;
     if (!url) return { status: "skipped", note: { code: "NO_PUBLIC_URL" } };
-    if (await this.deps.checkHealth(url)) return { status: "done", note: { code: "HEALTHY", params: { url } } };
+    if (await this.deps.checkHealth(url)) {
+      if (database && seed) {
+        // An explicitly attached domain takes priority. A failed attachment
+        // must not silently bind the installation to the fallback address.
+        let origin = this.state.customUrl;
+        if (!this.run.customDomain && this.run.intent === "install") origin = url;
+        if (!this.run.customDomain && this.run.intent === "update") {
+          origin = domains.length === 0 ? url : uniqueDomain;
+        }
+        if (origin && (origin === url || await this.deps.checkHealth(origin))) {
+          await this.client.d1SeedInstance(this.account, database, origin);
+        } else {
+          return { status: "warning", note: { code: "NO_PUBLIC_URL" } };
+        }
+      }
+      return { status: "done", note: { code: "HEALTHY", params: { url } } };
+    }
     const attempts = (this.state.healthAttempts ?? 0) + 1;
     if (attempts < HEALTH_ATTEMPTS) {
       return { status: "again", note: { code: "WAITING", params: { attempt: attempts, total: HEALTH_ATTEMPTS } }, state: { healthAttempts: attempts } };
     }
-    if (!rollbackOnFailure) {
+    if (!rollbackOnFailure || !known) {
       // A brand-new workers.dev hostname can take a while to propagate.
       return { status: "warning", note: { code: "HEALTH_TIMEOUT", params: { url } }, state: { healthAttempts: attempts } };
     }

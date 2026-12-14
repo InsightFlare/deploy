@@ -20,6 +20,7 @@ function clientForBatch(failResult = false) {
     expect(new Headers(init?.headers).get("Authorization")).toBe("Bearer account-scoped-token");
     if (url.endsWith("/accounts?per_page=50&page=1")) return ok([{ id: accountId, name: "Test" }]);
     if (url.endsWith("/query")) {
+      if (body.sql) return ok([{ success: !failResult }]);
       if (failResult) return ok([{ success: true }, { success: false }]);
       return ok((body.batch as unknown[]).map(() => ({ success: true, results: [] })));
     }
@@ -29,6 +30,16 @@ function clientForBatch(failResult = false) {
 }
 
 describe("private, mocked Cloudflare SQL batch transport (NOT production enabled)", () => {
+  it("uses a bound insert-only address and reports a failed write", async () => {
+    const { client, calls } = clientForBatch();
+    const origin = "https://instance.example.com";
+    await client.d1SeedInstance(accountId, databaseId, origin);
+    const write = calls.find(call => call.method === "POST")!.body as { sql: string; params: string[] };
+    expect(write.sql).toContain("ON CONFLICT(config_key) DO NOTHING");
+    expect(JSON.parse(write.params[0]!)).toMatchObject({ publicOrigin: origin, epoch: expect.any(String) });
+    await expect(clientForBatch(true).client.d1SeedInstance(accountId, databaseId, origin)).rejects.toThrow("Retry");
+    await expect(client.d1SeedInstance(accountId, databaseId, origin + "/path")).rejects.toThrow("Invalid");
+  });
   it("submits one atomic migration batch and inserts the standard Wrangler ledger name", async () => {
     const { client, calls } = clientForBatch();
     const f = await migration();

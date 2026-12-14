@@ -346,6 +346,22 @@ export class CloudflareClient {
     };
   }
 
+  /** Seed only a verified Worker address; upgrades never change an existing issuer. */
+  async d1SeedInstance(accountId: string, databaseId: string, origin: string): Promise<void> {
+    if (!/^[a-f0-9]{32}$/i.test(accountId) ||
+        !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(databaseId) ||
+        !/^https:\/\/[a-z0-9.-]+[a-z0-9]$/.test(origin) || origin.length > 261 || new URL(origin).origin !== origin) {
+      throw new DeployError("INVALID_ACCOUNT", "Invalid Worker destination.");
+    }
+    await this.requireAccount(accountId);
+    const result = await this.postJson<Array<{ success?: boolean }>>(
+      `/accounts/${accountId}/d1/database/${databaseId}/query`,
+      { sql: "INSERT INTO configs(config_key,value_json) VALUES('instance',?) ON CONFLICT(config_key) DO NOTHING",
+        params: [JSON.stringify({ publicOrigin: origin, epoch: crypto.randomUUID(), updatedBy: "deploy" })] });
+    if (result?.length !== 1 || result[0]?.success !== true)
+      throw new DeployError("UPSTREAM_UNAVAILABLE", "D1 did not confirm the instance address. Retry initialization.", 502);
+  }
+
   /** Whether a table holds at least one row (constant SQL, no row data is read). */
   async d1TableHasRows(accountId: string, databaseId: string, table: string): Promise<boolean> {
     if (!/^[a-f0-9]{32}$/i.test(accountId) ||
