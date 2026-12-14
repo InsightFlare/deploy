@@ -76,6 +76,7 @@ deploy:
   updateDoMigration: "Includes a Durable Object migration"
   updateSafety: "The new version is uploaded first and only switched on after the database is ready. If it fails its health check, the previous version is restored automatically."
   legacyAdopt: "This installation was set up before InsightFlare Deploy. I agree to let Deploy manage it from now on; its data, secrets and bindings are kept."
+  repairAnalyticsBindings: "Missing Analytics Engine bindings: {bindings}. Run an update to repair the deployment."
   upToDate: "This installation already runs the latest official build. You can still add a custom domain below."
   upToDateReaderMissing: "This installation already runs the latest official build, but Analytics Engine reading is not configured yet. Run an update to set it up automatically."
   planAnalyticsReader: "Create a read-only Analytics Engine token and store it in the Worker"

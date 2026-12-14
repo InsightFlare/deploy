@@ -76,6 +76,7 @@ deploy:
   updateDoMigration: "包含 Durable Object 迁移"
   updateSafety: "新版本会先上传，数据库就绪后才切换。如果健康检查失败，会自动恢复到之前的版本。"
   legacyAdopt: "这个实例早于 InsightFlare Deploy 部署。我同意之后由 Deploy 管理它；数据、secret 和绑定都会保留。"
+  repairAnalyticsBindings: "缺少 Analytics Engine 绑定：{bindings}。执行一次更新即可修复部署。"
   upToDate: "这个实例已经是最新的官方构建。如有需要，仍可以在下方绑定自定义域名。"
   upToDateReaderMissing: "这个实例已经是最新的官方构建，但还没有配置 Analytics Engine 读取。执行一次更新即可自动配置。"
   planAnalyticsReader: "创建 Analytics Engine 只读 token 并写入 Worker"

@@ -76,6 +76,7 @@ deploy:
   updateDoMigration: "Durable Object のマイグレーションを含みます"
   updateSafety: "新しいバージョンを先にアップロードし、データベースの準備ができてから切り替えます。ヘルスチェックに失敗した場合は自動的に以前のバージョンへ戻します。"
   legacyAdopt: "このインスタンスは InsightFlare Deploy 以前に構築されました。今後 Deploy で管理することに同意します（データ・シークレット・バインディングは保持されます）。"
+  repairAnalyticsBindings: "Analytics Engine バインディングが不足しています：{bindings}。更新を実行してデプロイを修復してください。"
   upToDate: "このインスタンスは最新の公式ビルドです。必要なら下でカスタムドメインを追加できます。"
   upToDateReaderMissing: "このインスタンスは最新の公式ビルドですが、Analytics Engine の読み取りが未設定です。更新を実行すると自動で設定されます。"
   planAnalyticsReader: "Analytics Engine の読み取り専用トークンを作成して Worker に保存"

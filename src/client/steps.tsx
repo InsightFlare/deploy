@@ -131,7 +131,8 @@ export function reviewDecision(overview: AccountOverview, readerMissing: boolean
   const domainInvalid = domainChosen && (!zone || !isHostname(hostname));
   const domainNew = domainChosen && !domainInvalid && !(overview.customDomains ?? []).includes(hostname);
   // Up to date installations can still switch AE on, configure its reader or add a domain.
-  const configureOnly = overview.upToDate && (reader === "missing" || reader === "switched-off" || domainNew);
+  const repairBindings = Boolean(overview.missingAnalyticsBindings?.length) && reader !== "switched-off";
+  const configureOnly = overview.upToDate && !repairBindings && (reader === "missing" || reader === "switched-off" || domainNew);
   // Nothing is uploaded: only the reader and/or the domain are configured.
   const readerOnly = configureOnly && reader !== "switched-off";
   const aeOff = overview.analyticsEngine === "disabled" &&
@@ -145,14 +146,14 @@ export function reviewDecision(overview: AccountOverview, readerMissing: boolean
     : form.password !== form.repeat ? "adminPasswordMismatch" as const : null;
   const needsAdoption = Boolean(update?.legacyAdoptionRequired);
   const mode: ReviewMode | null = install ? "install" : update ? (readerOnly ? "configure" : "update") : null;
-  const available = Boolean(mode) && (!overview.upToDate || configureOnly);
+  const available = Boolean(mode) && (!overview.upToDate || configureOnly || repairBindings);
   const blocked = overview.blockers.length > 0 || !overview.release || !available ||
     // Reader-only configuration without the permission to create the token does nothing.
     (readerOnly && readerMissing && !domainNew) ||
     // Switching Analytics Engine on cannot work until the account has enabled it.
     (configureOnly && reader === "switched-off" && overview.analyticsEngine === "disabled") ||
     (needsAdoption && !form.adopt) || Boolean(passwordProblem) || domainInvalid;
-  return { install, update, reader, configureOnly, readerOnly, aeOff, readerAffected, custom, passwordProblem,
+  return { install, update, reader, repairBindings, configureOnly, readerOnly, aeOff, readerAffected, custom, passwordProblem,
     needsAdoption, mode, available, blocked, hasMigrations: Boolean(update?.pendingMigrations),
     hostname, domainChosen, domainInvalid, domainNew, readerConfigures: configureOnly && (reader === "missing" || reader === "switched-off") };
 }
@@ -181,7 +182,8 @@ export function ReviewStep({ t, tMaybe, overview, accountId, readerMissing, form
         <li key={blocker.code}>{tMaybe("blocker_" + blocker.code) ?? blocker.message}</li>)}</ul>
     </Notice> : null}
 
-    {overview.upToDate ? <Notice tone="success">{t(!d.configureOnly ? "upToDate" : reader === "switched-off" ? "upToDateAeOff" : "upToDateReaderMissing")}</Notice> : null}
+    {d.repairBindings ? <Notice tone="warning">{t("repairAnalyticsBindings", { bindings: overview.missingAnalyticsBindings!.join(", ") })}</Notice> : null}
+    {overview.upToDate && !d.repairBindings ? <Notice tone="success">{t(!d.configureOnly ? "upToDate" : reader === "switched-off" ? "upToDateAeOff" : "upToDateReaderMissing")}</Notice> : null}
     {reader ? <p className="text-xs text-muted-foreground">{t("aeStatusLabel")} · <span className="text-foreground">{tMaybe("aeStatus_" + reader.replace("-", "_"))}</span></p> : null}
     {d.aeOff ? <Notice tone="warning" title={t("aeDisabledTitle")} action={<div className="flex flex-wrap gap-2">
       <Button variant="outline" asChild><a href={ANALYTICS_ENGINE_URL(accountId)} target="_blank" rel="noreferrer"><RiExternalLinkLine data-icon="inline-start" />{t("enableAnalyticsEngine")}</a></Button>
@@ -246,6 +248,7 @@ export function ReviewStep({ t, tMaybe, overview, accountId, readerMissing, form
         t("updateFromTo", { from: shortSha(update.fromSha) || t("unknownVersion"), to: shortSha(overview.release?.sha) }),
         update.pendingMigrations ? t("updatePendingMigrations", { count: update.pendingMigrations }) : t("updateNoMigrations"),
         update.durableObjectMigration ? t("updateDoMigration") : null,
+        d.repairBindings ? t("repairAnalyticsBindings", { bindings: overview.missingAnalyticsBindings!.join(", ") }) : null,
         reader === "switched-off" ? t("planEnableAnalytics") : null,
         (reader === "missing" || reader === "switched-off") && readerPlanned ? t("planAnalyticsReader") : null,
         d.domainNew ? t("planDomain", { host: d.hostname }) : null

@@ -79,6 +79,7 @@ export interface AppMessages {
     "updateDoMigration": string;
     "updateSafety": string;
     "legacyAdopt": string;
+    "repairAnalyticsBindings": string;
     "upToDate": string;
     "upToDateReaderMissing": string;
     "planAnalyticsReader": string;
@@ -304,6 +305,7 @@ const enMessages: AppMessages = {
     "updateDoMigration": "Includes a Durable Object migration",
     "updateSafety": "The new version is uploaded first and only switched on after the database is ready. If it fails its health check, the previous version is restored automatically.",
     "legacyAdopt": "This installation was set up before InsightFlare Deploy. I agree to let Deploy manage it from now on; its data, secrets and bindings are kept.",
+    "repairAnalyticsBindings": "Missing Analytics Engine bindings: {bindings}. Run an update to repair the deployment.",
     "upToDate": "This installation already runs the latest official build. You can still add a custom domain below.",
     "upToDateReaderMissing": "This installation already runs the latest official build, but Analytics Engine reading is not configured yet. Run an update to set it up automatically.",
     "planAnalyticsReader": "Create a read-only Analytics Engine token and store it in the Worker",
@@ -529,6 +531,7 @@ const zhMessages: AppMessages = {
     "updateDoMigration": "包含 Durable Object 迁移",
     "updateSafety": "新版本会先上传，数据库就绪后才切换。如果健康检查失败，会自动恢复到之前的版本。",
     "legacyAdopt": "这个实例早于 InsightFlare Deploy 部署。我同意之后由 Deploy 管理它；数据、secret 和绑定都会保留。",
+    "repairAnalyticsBindings": "缺少 Analytics Engine 绑定：{bindings}。执行一次更新即可修复部署。",
     "upToDate": "这个实例已经是最新的官方构建。如有需要，仍可以在下方绑定自定义域名。",
     "upToDateReaderMissing": "这个实例已经是最新的官方构建，但还没有配置 Analytics Engine 读取。执行一次更新即可自动配置。",
     "planAnalyticsReader": "创建 Analytics Engine 只读 token 并写入 Worker",
@@ -754,6 +757,7 @@ const zh_twMessages: AppMessages = {
     "updateDoMigration": "包含 Durable Object 遷移",
     "updateSafety": "新版本會先上傳，資料庫就緒後才切換。如果健康檢查失敗，會自動恢復到之前的版本。",
     "legacyAdopt": "這個實例早於 InsightFlare Deploy 部署。我同意之後由 Deploy 管理它；資料、secret 和綁定都會保留。",
+    "repairAnalyticsBindings": "缺少 Analytics Engine 綁定：{bindings}。執行一次更新即可修復部署。",
     "upToDate": "這個實例已經是最新的官方建置。如有需要，仍可以在下方綁定自訂網域。",
     "upToDateReaderMissing": "這個實例已經是最新的官方建置，但還沒有設定 Analytics Engine 讀取。執行一次更新即可自動設定。",
     "planAnalyticsReader": "建立 Analytics Engine 唯讀 token 並寫入 Worker",
@@ -979,6 +983,7 @@ const jaMessages: AppMessages = {
     "updateDoMigration": "Durable Object のマイグレーションを含みます",
     "updateSafety": "新しいバージョンを先にアップロードし、データベースの準備ができてから切り替えます。ヘルスチェックに失敗した場合は自動的に以前のバージョンへ戻します。",
     "legacyAdopt": "このインスタンスは InsightFlare Deploy 以前に構築されました。今後 Deploy で管理することに同意します（データ・シークレット・バインディングは保持されます）。",
+    "repairAnalyticsBindings": "Analytics Engine バインディングが不足しています：{bindings}。更新を実行してデプロイを修復してください。",
     "upToDate": "このインスタンスは最新の公式ビルドです。必要なら下でカスタムドメインを追加できます。",
     "upToDateReaderMissing": "このインスタンスは最新の公式ビルドですが、Analytics Engine の読み取りが未設定です。更新を実行すると自動で設定されます。",
     "planAnalyticsReader": "Analytics Engine の読み取り専用トークンを作成して Worker に保存",

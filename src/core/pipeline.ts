@@ -6,7 +6,7 @@ import { planD1Migrations } from "./d1-migrations";
 import { applyManualD1Migrations } from "./d1-manual";
 import { INSTALL_NAMES, planFreshInstall, generateRootSecret } from "./install-plan";
 import { previewVersionUpgrade, activateStagedUpgrade, findVerifiedStagedCandidates } from "./upgrade-versions";
-import { stageReviewedUpgrade, analyticsEngineSwitchedOff } from "./stage-artifact";
+import { stageReviewedUpgrade, analyticsEngineSwitchedOff, missingAnalyticsBindings, releaseAnalyticsDatasets } from "./stage-artifact";
 import { executeUninstallStep, type UninstallPlan, type UninstallClient } from "./uninstall";
 import { activeVersionId } from "./version-safety";
 
@@ -454,8 +454,9 @@ class StepContext {
     }
     // Same commit: nothing to upload, unless Analytics Engine was left off at install time
     // and a new version with its bindings should be tried.
+    const bindings = await this.client.settings(this.account, INSTALL_NAMES.worker);
     if (observed.kind === "managed" && observed.deployedSha === this.run.sourceSha &&
-        !analyticsEngineSwitchedOff(await this.client.settings(this.account, INSTALL_NAMES.worker))) {
+        !analyticsEngineSwitchedOff(bindings) && !missingAnalyticsBindings(bindings, releaseAnalyticsDatasets(release)).length) {
       this.skipRemaining = true;
       return { status: "done", note: { code: "ALREADY_CURRENT" }, state: { previousSha: observed.deployedSha, workerUrl: await this.publicUrl() } };
     }
@@ -490,9 +491,9 @@ class StepContext {
       legacyAdoptionReviewed: observed.kind !== "legacy-candidate" || this.run.legacyAdoptionApproved
     };
     // Installed while the account had Analytics Engine off: try to switch it on now.
-    if (analyticsEngineSwitchedOff(await this.client.settings(this.account, INSTALL_NAMES.worker))) {
-      const datasets = ((release.manifest.config.bindings as { analyticsEngine?: Array<{ binding: string; dataset: string }> })
-        .analyticsEngine ?? []);
+    const datasets = releaseAnalyticsDatasets(release);
+    const currentBindings = await this.client.settings(this.account, INSTALL_NAMES.worker);
+    if (analyticsEngineSwitchedOff(currentBindings)) {
       try {
         const staged = await stageReviewedUpgrade(this.client, this.account, release.artifact, {
           ...reviewed, enableAnalyticsEngine: { accountId: this.account, datasets }
@@ -504,7 +505,9 @@ class StepContext {
       const staged = await stageReviewedUpgrade(this.client, this.account, release.artifact, reviewed);
       return { status: "warning", note: { code: "AE_NOT_ENABLED" }, state: { stagedVersionId: staged.stagedVersionId, analyticsEngine: "disabled" } };
     }
-    const staged = await stageReviewedUpgrade(this.client, this.account, release.artifact, reviewed);
+    const staged = await stageReviewedUpgrade(this.client, this.account, release.artifact, {
+      ...reviewed, enableAnalyticsEngine: { accountId: this.account, datasets }
+    });
     return { status: "done", state: { stagedVersionId: staged.stagedVersionId } };
   }
 
@@ -515,12 +518,20 @@ class StepContext {
     // An earlier attempt may have activated it and lost the response: the staged version is live.
     const live = activeVersionId((await this.client.workerDeployments(this.account, INSTALL_NAMES.worker))[0] ?? null);
     if (this.state.stagedVersionId && live === this.state.stagedVersionId) {
+      const version = await this.client.workerVersionDetails(this.account, INSTALL_NAMES.worker, live);
+      const bindings = version.bindings ?? [];
+      const fallback = this.state.analyticsEngine === "disabled" && analyticsEngineSwitchedOff(bindings);
+      if (!Array.isArray(version.bindings) || (!fallback &&
+          (analyticsEngineSwitchedOff(bindings) || missingAnalyticsBindings(bindings, releaseAnalyticsDatasets(release)).length))) {
+        throw new DeployError("UNAVAILABLE", "The active Worker is missing required Analytics Engine bindings.", 409);
+      }
       return { status: "done", state: { activatedVersionId: live, workerUrl: await this.publicUrl() } };
     }
     const result = await activateStagedUpgrade(this.client, this.account, observed, release, {
       sourceSha: this.run.sourceSha, artifactDigest: this.run.artifactDigest,
       expectedActiveVersionId: this.state.previousVersionId!, stagedVersionId: this.state.stagedVersionId!,
-      approved: true, legacyAdoptionReviewed: observed.kind !== "legacy-candidate" || this.run.legacyAdoptionApproved
+      approved: true, legacyAdoptionReviewed: observed.kind !== "legacy-candidate" || this.run.legacyAdoptionApproved,
+      analyticsEngineDisabledFallback: this.state.analyticsEngine === "disabled"
     });
     return { status: "done", state: { activatedVersionId: result.activatedVersionId, workerUrl: await this.publicUrl() } };
   }

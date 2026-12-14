@@ -2,7 +2,7 @@ import { DeployError } from "../types";
 import type { Deployment } from "./plan";
 import type { ReleaseArtifact } from "./public-release";
 import { activeVersionId, assertCanPromote } from "./version-safety";
-import { hashArtifactContents, planStagedUpgrade, verifyUploadedCandidate } from "./stage-artifact";
+import { hashArtifactContents, planStagedUpgrade, verifyUploadedCandidate, analyticsEngineSwitchedOff, releaseAnalyticsDatasets } from "./stage-artifact";
 import type { StagingClient, StagingProposal, ReviewedStaging } from "./stage-artifact";
 import { planD1Migrations } from "./d1-migrations";
 import type { D1MigrationSnapshot } from "./d1-migrations";
@@ -98,6 +98,7 @@ export interface VersionActivationRequest {
   stagedVersionId: string;
   approved: boolean;
   legacyAdoptionReviewed: boolean;
+  analyticsEngineDisabledFallback?: boolean;
 }
 
 export interface VersionActivationResult {
@@ -145,7 +146,8 @@ async function proposalFor(
     expectedActiveVersionId: current,
     // Reading the plan is not consent to adopt; the stage/activate routes
     // check the user's explicit legacy-adoption approval separately.
-    legacyAdoptionReviewed: true
+    legacyAdoptionReviewed: true,
+    enableAnalyticsEngine: { accountId, datasets: releaseAnalyticsDatasets(release) }
   };
   const proposal = planStagedUpgrade(release.artifact, active, review);
   if ((await hashArtifactContents(release.artifact)) !== proposal.artifactDigest) {
@@ -209,7 +211,15 @@ export async function activateStagedUpgrade(
     client, accountId, observed, release, request.expectedActiveVersionId
   );
   const staged = await client.workerVersionDetails(accountId, "insightflare", request.stagedVersionId);
-  verifyUploadedCandidate(staged, proposal);
+  // An explicitly disabled installation may retain the old bindings only if
+  // the enable attempt returned the account-not-enabled error.
+  const disabledFallback = request.analyticsEngineDisabledFallback === true &&
+    analyticsEngineSwitchedOff(active.bindings ?? []) && analyticsEngineSwitchedOff(staged.bindings ?? []);
+  const activationProposal = disabledFallback ? planStagedUpgrade(release.artifact, active, {
+    sourceSha: request.sourceSha, artifactDigest: request.artifactDigest,
+    expectedActiveVersionId: current, legacyAdoptionReviewed: true
+  }) : proposal;
+  verifyUploadedCandidate(staged, activationProposal);
   const db = active.bindings?.find(binding => binding.name === "DB" && binding.type === "d1");
   if (!db?.database_id || !UUID.test(db.database_id)) {
     refuse("the current Worker D1 binding has no verifiable database UUID");
@@ -228,11 +238,16 @@ export async function activateStagedUpgrade(
   const deployment = await client.createWorkerDeployment(accountId, "insightflare",
     request.stagedVersionId,
     "InsightFlare Deploy | " + request.sourceSha);
+  // Check the actual activated version, including newly added bindings.
+  if (!Array.isArray(deployment.versions) || activeVersionId(deployment) !== request.stagedVersionId) {
+    refuse("Cloudflare did not confirm activation of the staged Worker");
+  }
+  const activated = await client.workerVersionDetails(accountId, "insightflare", request.stagedVersionId);
+  verifyUploadedCandidate(activated, activationProposal);
   // Durable Object migrations carried by the version run now; confirm they landed.
   if (proposal.upload.migrations) {
-    const live = await client.workerVersionDetails(accountId, "insightflare", request.stagedVersionId);
-    if (live.migration_tag !== undefined && live.migration_tag !== proposal.expectedMigrationTag) {
-      throw new DeployError("UNAVAILABLE", `The new version is live but its Durable Object migration tag is ${live.migration_tag}, expected ${proposal.expectedMigrationTag}.`, 409);
+    if (activated.migration_tag !== undefined && activated.migration_tag !== proposal.expectedMigrationTag) {
+      throw new DeployError("UNAVAILABLE", `The new version is live but its Durable Object migration tag is ${activated.migration_tag}, expected ${proposal.expectedMigrationTag}.`, 409);
     }
   }
   return {

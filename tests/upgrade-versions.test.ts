@@ -146,6 +146,29 @@ describe("existing InsightFlare Worker versions; no maintenance DO or forced dow
     expect(c.client.uploadWorkerVersion).not.toHaveBeenCalled();
   });
 
+  it("rejects a stale same-SHA candidate without the release-required dataset", async () => {
+    const release = await fixture(), c = versions();
+    release.manifest.config.bindings = { analyticsEngine: [{ binding: "INVOCATION_METRICS", dataset: "insightflare_invocation_metrics" }] };
+    c.staged.annotations!["workers/message"] = "Reviewed artifact " + release.manifest.artifactDigest.slice(0, 16);
+    expect(await findVerifiedStagedCandidates(c.client, accountId, observed(), release)).toEqual([]);
+    await expect(activateStagedUpgrade(c.client, accountId, observed(), release, await request(release)))
+      .rejects.toThrow("INVOCATION_METRICS");
+    expect(c.client.createWorkerDeployment).not.toHaveBeenCalled();
+  });
+
+  it("permits the disabled fallback only for an explicitly disabled installation and recorded fallback", async () => {
+    const release = await fixture(), c = versions();
+    release.manifest.config.bindings = { analyticsEngine: [{ binding: "INVOCATION_METRICS", dataset: "insightflare_invocation_metrics" }] };
+    const flag = { name: "INSIGHTFLARE_ANALYTICS_ENGINE_DISABLED", type: "plain_text", text: "1" };
+    c.old.bindings!.push(flag);
+    c.staged.bindings!.push(flag);
+    const req = await request(release);
+    await expect(activateStagedUpgrade(c.client, accountId, observed(), release, req)).rejects.toThrow();
+    expect(c.client.createWorkerDeployment).not.toHaveBeenCalled();
+    await expect(activateStagedUpgrade(c.client, accountId, observed(), release, { ...req, analyticsEngineDisabledFallback: true }))
+      .resolves.toMatchObject({ activatedVersionId: candidate });
+  });
+
   it("rejects pending manual D1 migration before activating Worker",async()=>{
     const release=await fixture(),c=versions({pendingD1:true});
     await expect(activateStagedUpgrade(c.client,accountId,observed(),release,await request(release)))

@@ -1,4 +1,5 @@
 import { DeployError } from "../types";
+import type { ReleaseArtifact } from "./public-release";
 import { inheritWorkerBindings, markManagedVersionBindings } from "./version-bindings";
 import { planDurableObjectMigrations, type TaggedDurableObjectMigration } from "./do-migrations";
 import { activeVersionId } from "./version-safety";
@@ -51,19 +52,49 @@ export interface ReviewedStaging {
   expectedActiveVersionId: string;
   legacyAdoptionReviewed: boolean;
   /**
-   * Turn Analytics Engine on for an installation that was deployed while the
-   * account had not enabled it (INSIGHTFLARE_ANALYTICS_ENGINE_DISABLED=1).
+   * Reconcile the release-declared Analytics Engine datasets, including enabling
+   * an installation explicitly deployed without Analytics Engine.
    */
   enableAnalyticsEngine?: { accountId: string; datasets: Array<{ binding: string; dataset: string }> };
 }
 
 const AE_DISABLED_FLAG = "INSIGHTFLARE_ANALYTICS_ENGINE_DISABLED";
+export type AnalyticsDataset = { binding: string; dataset: string };
+
+export function releaseAnalyticsDatasets(release: ReleaseArtifact): AnalyticsDataset[] {
+  const raw = (release.manifest.config.bindings as { analyticsEngine?: unknown }).analyticsEngine;
+  if (raw === undefined) return [];
+  return validateAnalyticsDatasets(raw);
+}
+
+function validateAnalyticsDatasets(raw: unknown): AnalyticsDataset[] {
+  if (!Array.isArray(raw)) throw new DeployError("INVALID_SOURCE", "Invalid Analytics Engine binding manifest.", 409);
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (!item || typeof item.binding !== "string" || typeof item.dataset !== "string" ||
+        !/^[A-Z_][A-Z0-9_]{0,127}$/.test(item.binding) || !/^[a-z0-9_]{1,64}$/.test(item.dataset) ||
+        seen.has(item.binding)) throw new DeployError("INVALID_SOURCE", "Invalid or duplicate Analytics Engine binding manifest.", 409);
+    seen.add(item.binding);
+  }
+  return raw as AnalyticsDataset[];
+}
+
+/** Preserve existing resources; never silently replace a conflicting binding. */
+export function missingAnalyticsBindings(bindings: WorkerBinding[], datasets: AnalyticsDataset[]): AnalyticsDataset[] {
+  return validateAnalyticsDatasets(datasets).filter(item => {
+    const existing = bindings.find(binding => binding.name === item.binding);
+    if (!existing) return true;
+    if (existing.type !== "analytics_engine" || existing.dataset !== item.dataset) {
+      throw new DeployError("UNAVAILABLE", "Conflicting Analytics Engine binding " + item.binding + "; review the Worker binding manually.", 409);
+    }
+    return false;
+  });
+}
 
 /** True when the active version was deployed with Analytics Engine switched off. */
 export function analyticsEngineSwitchedOff(bindings: WorkerBinding[]): boolean {
   const flag = bindings.find(binding => binding.name === AE_DISABLED_FLAG);
-  return flag?.type === "plain_text" && ["1", "true", "yes", "on"].includes(String(flag.text ?? "").trim().toLowerCase()) &&
-    !bindings.some(binding => binding.type === "analytics_engine");
+  return flag?.type === "plain_text" && ["1", "true", "yes", "on"].includes(String(flag.text ?? "").trim().toLowerCase());
 }
 
 export interface StagingProposal {
@@ -72,7 +103,9 @@ export interface StagingProposal {
   readonly expectedActiveVersionId: string;
   readonly upload: WorkerVersionUpload;
   readonly assets: WorkerAssetFile[];
-  readonly requiredExistingBindings: Array<Pick<WorkerBinding, "name" | "type" | "database_id" | "namespace_id" | "class_name">>;
+  readonly requiredExistingBindings: Array<Pick<WorkerBinding, "name" | "type" | "database_id" | "namespace_id" | "class_name" | "dataset">>;
+  readonly requiredAnalyticsBindings: AnalyticsDataset[];
+  readonly analyticsEngineEnabled: boolean;
   readonly expectedMigrationTag: string;
   readonly requiresProductionMigration: boolean;
   readonly canPromote: false;
@@ -173,24 +206,20 @@ export function planStagedUpgrade(
     throw new DeployError("UNAVAILABLE", "The existing Durable Object migration tag is unknown; manual review is required.", 409);
   }
   const migrations = planDurableObjectMigrations(activeVersion.migration_tag, pack.config.migrations);
-  const enableAe = reviewed.enableAnalyticsEngine && analyticsEngineSwitchedOff(oldBindings)
-    ? reviewed.enableAnalyticsEngine : undefined;
+  const enableAe = reviewed.enableAnalyticsEngine;
+  const switchingOn = Boolean(enableAe && analyticsEngineSwitchedOff(oldBindings));
   const listsAssets = oldBindings.some(binding => binding.name === "ASSETS");
   const inherited = inheritWorkerBindings(activeVersion, [
     ...(listsAssets ? [{ name: "ASSETS", binding: ASSETS_BINDING }] : []),
     // Keep the flag (and its type) so binding continuity still holds; "0" means enabled.
-    ...(enableAe ? [{ name: AE_DISABLED_FLAG, binding: { type: "plain_text", name: AE_DISABLED_FLAG, text: "0" } }] : [])
+    ...(switchingOn ? [{ name: AE_DISABLED_FLAG, binding: { type: "plain_text", name: AE_DISABLED_FLAG, text: "0" } }] : [])
   ]);
   const added: Array<Record<string, unknown>> = listsAssets ? [] : [{ ...ASSETS_BINDING }];
   if (enableAe) {
-    for (const item of enableAe.datasets) {
-      if (!/^[A-Z_][A-Z0-9_]{0,127}$/.test(item.binding) || !/^[a-z0-9_]{1,64}$/.test(item.dataset) ||
-          oldBindings.some(binding => binding.name === item.binding)) {
-        throw new DeployError("INVALID_SOURCE", "Invalid or conflicting Analytics Engine binding " + item.binding, 409);
-      }
+    for (const item of missingAnalyticsBindings(oldBindings, enableAe.datasets)) {
       added.push({ type: "analytics_engine", name: item.binding, dataset: item.dataset });
     }
-    if (!oldBindings.some(binding => binding.name === "INSIGHTFLARE_AE_ACCOUNT_ID")) {
+    if (switchingOn && !oldBindings.some(binding => binding.name === "INSIGHTFLARE_AE_ACCOUNT_ID")) {
       added.push({ type: "plain_text", name: "INSIGHTFLARE_AE_ACCOUNT_ID", text: enableAe.accountId });
     }
   }
@@ -200,7 +229,7 @@ export function planStagedUpgrade(
   // overwrite the user's existing plain vars, Cron triggers or bindings.
   const requiredExistingBindings = oldBindings
     .filter(binding => binding.type !== "assets")
-    .map(({ name, type, database_id, namespace_id, class_name }) => ({ name, type, database_id, namespace_id, class_name }));
+    .map(({ name, type, database_id, namespace_id, class_name, dataset }) => ({ name, type, database_id, namespace_id, class_name, dataset }));
   return {
     reviewedSha: reviewed.sourceSha.toLowerCase(),
     artifactDigest: reviewed.artifactDigest.toLowerCase(),
@@ -221,6 +250,8 @@ export function planStagedUpgrade(
       ...(pack.config.observability ? { observability: pack.config.observability } : {})
     },
     requiredExistingBindings,
+    requiredAnalyticsBindings: enableAe?.datasets ?? [],
+    analyticsEngineEnabled: Boolean(enableAe),
     expectedMigrationTag: migrations?.new_tag ?? activeVersion.migration_tag,
     requiresProductionMigration: false,
     canPromote: false
@@ -259,12 +290,18 @@ export function verifyUploadedCandidate(candidate: WorkerVersion, proposal: Stag
   if (!marker || marker.type !== "plain_text" || marker.text !== proposal.reviewedSha) {
     throw new DeployError("UPSTREAM_UNAVAILABLE", "The staged Worker is missing its exact source SHA marker.", 502);
   }
+  if (proposal.analyticsEngineEnabled && analyticsEngineSwitchedOff(candidate.bindings)) refuse("Analytics Engine is still disabled");
+  for (const item of proposal.requiredAnalyticsBindings) {
+    const binding = byName.get(item.binding);
+    if (binding?.type !== "analytics_engine" || binding.dataset !== item.dataset) refuse("missing or incorrect Analytics Engine binding " + item.binding);
+  }
   for (const original of proposal.requiredExistingBindings) {
     const staged = byName.get(original.name);
     if (!staged || staged.type !== original.type ||
         (original.database_id !== undefined && staged.database_id !== original.database_id) ||
         (original.namespace_id !== undefined && staged.namespace_id !== original.namespace_id) ||
-        (original.class_name !== undefined && staged.class_name !== original.class_name)) {
+        (original.class_name !== undefined && staged.class_name !== original.class_name) ||
+        (original.dataset !== undefined && staged.dataset !== original.dataset)) {
       throw new DeployError("UPSTREAM_UNAVAILABLE", "A pre-existing Worker resource binding changed during staging: " + original.name, 502);
     }
   }

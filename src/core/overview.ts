@@ -6,7 +6,7 @@ import { planD1Migrations } from "./d1-migrations";
 import { INSTALL_NAMES } from "./install-plan";
 import { previewVersionUpgrade } from "./upgrade-versions";
 import { installDatabaseReusable, type PipelineClient } from "./pipeline";
-import { analyticsEngineSwitchedOff } from "./stage-artifact";
+import { analyticsEngineSwitchedOff, missingAnalyticsBindings, releaseAnalyticsDatasets } from "./stage-artifact";
 
 export interface OverviewBlocker { code: string; message: string }
 
@@ -17,6 +17,7 @@ export interface AccountOverview {
   release: { sha: string; artifactDigest: string } | null;
   intent: "install" | "update" | null;
   upToDate: boolean;
+  missingAnalyticsBindings?: string[];
   /** Existing installations: whether Deploy can (or already did) set up the Analytics Engine reader. */
   analyticsReader?: "configured" | "missing" | "switched-off" | "not-bound";
   /** Whether the account appears to have Analytics Engine enabled (checked before anything is deployed). */
@@ -118,16 +119,24 @@ export async function accountOverview(input: {
   }
 
   const bindings = await client.settings(accountId, observed.workerName);
+  try {
+    overview.missingAnalyticsBindings = missingAnalyticsBindings(bindings, releaseAnalyticsDatasets(release)).map(item => item.binding);
+  } catch (error) {
+    overview.blockers.push(blockerOf(error, "UPDATE_BLOCKED"));
+    return overview;
+  }
   if (analyticsEngineSwitchedOff(bindings)) overview.analyticsEngine = await client.analyticsEngineStatus(accountId);
   overview.analyticsReader = analyticsEngineSwitchedOff(bindings) ? "switched-off"
     : !bindings.some(binding => binding.type === "analytics_engine") ? "not-bound"
     : bindings.some(binding => binding.name === "INSIGHTFLARE_AE_API_TOKEN") ? "configured" : "missing";
   if (observed.kind === "managed" && observed.deployedSha === release.release.sha) {
     overview.upToDate = true;
-    // Up to date, but Analytics Engine, its reader or a custom domain can still be configured.
-    overview.update = { fromSha: observed.deployedSha, legacyAdoptionRequired: false, pendingMigrations: 0,
-      destructiveMigrations: false, durableObjectMigration: false };
-    return overview;
+    // A same-SHA repair must still preview and validate the actual update.
+    if (!overview.missingAnalyticsBindings.length && !analyticsEngineSwitchedOff(bindings)) {
+      overview.update = { fromSha: observed.deployedSha, legacyAdoptionRequired: false, pendingMigrations: 0,
+        destructiveMigrations: false, durableObjectMigration: false };
+      return overview;
+    }
   }
   try {
     const preview = await previewVersionUpgrade(client, accountId, observed, release);

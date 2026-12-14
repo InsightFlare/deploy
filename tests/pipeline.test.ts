@@ -4,7 +4,9 @@ import { hashArtifactContents } from "../src/core/stage-artifact";
 import { advanceRun, createRun, retryRun, HEALTH_ATTEMPTS, type PipelineClient, type PipelineRun } from "../src/core/pipeline";
 import { planFreshInstall, generatePassword } from "../src/core/install-plan";
 import type { ReleaseArtifact } from "../src/core/public-release";
-import type { WorkerBinding } from "../src/providers/cloudflare/client";
+import { accountOverview } from "../src/core/overview";
+import { reviewDecision, type ReviewForm } from "../src/client/steps";
+import type { WorkerBinding, WorkerVersion, WorkerVersionUpload } from "../src/providers/cloudflare/client";
 
 const accountId = "a".repeat(32);
 const sourceSha = "d".repeat(40);
@@ -266,12 +268,73 @@ describe("one-click update", () => {
     account.workers.set("insightflare", [
       { name: "DB", type: "d1" }, { name: "SITE_SETTINGS_KV", type: "kv_namespace" },
       { name: "INGEST_DO", type: "durable_object_namespace", class_name: "IngestDurableObject" },
-      { name: "INSIGHTFLARE_DEPLOYMENT_SHA", type: "plain_text", text: sourceSha }
+      { name: "INSIGHTFLARE_DEPLOYMENT_SHA", type: "plain_text", text: sourceSha },
+      { name: "REQUEST_ANALYTICS", type: "analytics_engine", dataset: "insightflare_request_events" },
+      { name: "INSIGHTFLARE_AE_API_TOKEN", type: "secret_text" }
     ]);
     const run = createRun({ id: "run-2", intent: "update", accountId, sourceSha, artifactDigest: artifact.manifest.artifactDigest, legacyAdoptionApproved: false, now: 0 });
     const done = await runToEnd(run, deps(account.client, artifact));
     expect(done.phase).toBe("succeeded");
     expect(done.steps.slice(1).every(step => step.status === "skipped")).toBe(true);
+  });
+
+  it.each([true, false])("repairs missing v0.8 bindings (same SHA: %s) without replacing existing resources", async (sameSha) => {
+    const artifact = await release(1);
+    const declared = artifact.manifest.config.bindings as { analyticsEngine: Array<{ binding: string; dataset: string }> };
+    declared.analyticsEngine.push({ binding: "INVOCATION_METRICS", dataset: "insightflare_invocation_metrics" });
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    const oldId = "023e105f-2a42-4f8b-a1c1-73f6a2a30c0f";
+    const newId = "123e105f-2a42-4f8b-a1c1-73f6a2a30c0f";
+    const dbId = "8a6f8ac3-8972-4f25-80d1-40ce170a1da9";
+    const oldBindings: WorkerBinding[] = [
+      { name: "DB", type: "d1", database_id: dbId },
+      { name: "SITE_SETTINGS_KV", type: "kv_namespace", namespace_id: "c".repeat(32) },
+      { name: "INGEST_DO", type: "durable_object_namespace", class_name: "IngestDurableObject" },
+      { name: "MAIN_SECRET", type: "secret_text" },
+      { name: "INSIGHTFLARE_AE_API_TOKEN", type: "secret_text" },
+      { name: "REQUEST_ANALYTICS", type: "analytics_engine", dataset: "insightflare_request_events" },
+      { name: "CUSTOM", type: "plain_text", text: "preserved" },
+      { name: "INSIGHTFLARE_DEPLOYMENT_SHA", type: "plain_text", text: sameSha ? sourceSha : "b".repeat(40) }
+    ];
+    account.workers.set("insightflare", oldBindings);
+    const old: WorkerVersion = { id: oldId, migration_tag: "v1", bindings: oldBindings };
+    let candidate: WorkerVersion;
+    let live = oldId;
+    const deployments = () => ({ id: "223e105f-2a42-4f8b-a1c1-73f6a2a30c0f", strategy: "percentage" as const, versions: [{ version_id: live, percentage: 100 }] });
+    account.client.workerDeployments.mockImplementation(async () => [deployments()]);
+    account.client.workerVersionDetails.mockImplementation(async (_a: string, _n: string, id: string) => id === oldId ? old : candidate);
+    account.client.uploadWorkerVersion.mockImplementation(async (_a: string, _n: string, upload: WorkerVersionUpload) => {
+      const bindings = (upload.bindings ?? []).map(b => b.type === "inherit"
+        ? oldBindings.find(item => item.name === b.name)!
+        : b as unknown as WorkerBinding);
+      candidate = { id: newId, migration_tag: "v1", bindings, annotations: { "workers/tag": sourceSha } };
+      return candidate;
+    });
+    account.client.createWorkerDeployment.mockImplementation(async (_a: string, _n: string, id: string) => {
+      live = id;
+      account.workers.set("insightflare", candidate.bindings!);
+      return deployments();
+    });
+    account.client.d1MigrationSnapshot.mockResolvedValue({ accountId, databaseId: dbId, bookmark: "",
+      tableNames: ["d1_migrations"], appliedNames: ["0001_t0.sql"] });
+    const overview = await accountOverview({ client: account.client, accountId,
+      observed: { kind: "managed", accountId, workerName: "insightflare", deployedSha: sameSha ? sourceSha : "b".repeat(40),
+        bindings: { database: true, kv: true, ingest: true }, issues: [] },
+      source: null, loadLatestRelease: async () => artifact });
+    expect(overview.missingAnalyticsBindings).toEqual(["INVOCATION_METRICS"]);
+    expect(overview.blockers).toEqual([]);
+    expect(overview.upToDate).toBe(sameSha);
+    const form = { adopt: false, passwordMode: "generate", domainMode: "default", subdomain: "insight", zoneId: "" } as ReviewForm;
+    expect(reviewDecision(overview, true, form)).toMatchObject({ available: true, blocked: false, mode: "update", repairBindings: true });
+    const run = createRun({ id: "repair", intent: "update", accountId, sourceSha, artifactDigest: artifact.manifest.artifactDigest,
+      legacyAdoptionApproved: false, now: 0 });
+    const done = await runToEnd(run, deps(account.client, artifact));
+    expect(done.phase).toBe("succeeded");
+    expect(live).toBe(newId);
+    expect(account.workers.get("insightflare")).toContainEqual({ type: "analytics_engine", name: "INVOCATION_METRICS", dataset: "insightflare_invocation_metrics" });
+    expect(account.workers.get("insightflare")).toContainEqual({ name: "CUSTOM", type: "plain_text", text: "preserved" });
+    expect(account.client.createAccountToken).not.toHaveBeenCalled();
+    expect(account.client.d1ApplyVerifiedMigration).not.toHaveBeenCalled();
   });
 
   it("rolls back to the previous version when the new one never becomes healthy", async () => {

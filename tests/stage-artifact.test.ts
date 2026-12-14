@@ -165,13 +165,13 @@ describe("pure, reviewed artifact to Worker Version bridge", () => {
     expect(bindings).toContainEqual({ type: "plain_text", name: "INSIGHTFLARE_ANALYTICS_ENGINE_DISABLED", text: "0" });
     expect(bindings).toContainEqual({ type: "analytics_engine", name: "REQUEST_ANALYTICS", dataset: "insightflare_request_events" });
     expect(bindings).toContainEqual({ type: "plain_text", name: "INSIGHTFLARE_AE_ACCOUNT_ID", text: accountId });
-    // Without the request, or when Analytics Engine is already on, nothing is added.
+    // Without the request, the explicitly disabled fallback remains unchanged.
     const untouched = planStagedUpgrade(pack(), active(), reviewed).upload.bindings ?? [];
     expect(untouched.some(binding => binding.type === "analytics_engine")).toBe(false);
     const alreadyOn = active();
     alreadyOn.bindings = alreadyOn.bindings!.filter(binding => binding.name !== "INSIGHTFLARE_ANALYTICS_ENGINE_DISABLED");
     const kept = planStagedUpgrade(pack(), alreadyOn, { ...reviewed, enableAnalyticsEngine: enable }).upload.bindings ?? [];
-    expect(kept.some(binding => binding.type === "analytics_engine")).toBe(false);
+    expect(kept).toContainEqual({ type: "analytics_engine", name: "REQUEST_ANALYTICS", dataset: "insightflare_request_events" });
   });
 });
 
@@ -217,6 +217,38 @@ function simulatedClient(options: {
   const uploadWorkerVersion = vi.fn(async (_id: string, _name: string, _upload: WorkerVersionUpload) => { operations.push("stage-version"); return { id: stagedId }; });
   return { client: { requireAccount, workerDeployments, workerVersionDetails, uploadWorkerAssets, uploadWorkerVersion }, operations };
 }
+
+describe("Analytics Engine binding reconciliation", () => {
+  const request = { binding: "REQUEST_ANALYTICS", dataset: "insightflare_request_events" };
+  const invocation = { binding: "INVOCATION_METRICS", dataset: "insightflare_invocation_metrics" };
+  const reconcile = { ...reviewed, enableAnalyticsEngine: { accountId, datasets: [request, invocation] } };
+  function partial() {
+    const old = active();
+    old.bindings = old.bindings!.filter(b => b.name !== "INSIGHTFLARE_ANALYTICS_ENGINE_DISABLED");
+    old.bindings.push({ name: request.binding, dataset: request.dataset, type: "analytics_engine" });
+    return old;
+  }
+  it("adds only the missing performance dataset and verifies the actual candidate", () => {
+    const old = partial();
+    const proposal = planStagedUpgrade(pack(), old, reconcile);
+    expect(proposal.upload.bindings).toContainEqual({ type: "inherit", name: request.binding, version_id: activeId });
+    expect(proposal.upload.bindings).toContainEqual({ type: "analytics_engine", name: invocation.binding, dataset: invocation.dataset });
+    const candidate: WorkerVersion = {
+      id: stagedId, annotations: { "workers/tag": sha },
+      bindings: [...old.bindings!, { type: "plain_text", name: "INSIGHTFLARE_DEPLOYMENT_SHA", text: sha }]
+    };
+    expect(() => verifyUploadedCandidate(candidate, proposal)).toThrow(invocation.binding);
+    candidate.bindings!.push({ type: "analytics_engine", name: invocation.binding, dataset: invocation.dataset });
+    expect(() => verifyUploadedCandidate(candidate, proposal)).not.toThrow();
+    candidate.bindings!.find(b => b.name === invocation.binding)!.dataset = "wrong";
+    expect(() => verifyUploadedCandidate(candidate, proposal)).toThrow(invocation.binding);
+  });
+  it("refuses a conflicting binding instead of replacing user resources", () => {
+    const old = partial();
+    old.bindings!.push({ name: invocation.binding, type: "kv_namespace" });
+    expect(() => planStagedUpgrade(pack(), old, reconcile)).toThrow(invocation.binding);
+  });
+});
 
 describe("non-promoting Worker stage orchestration", () => {
   it("authorizes, inspects, uploads static files, rechecks version, stages, and confirms no traffic change", async () => {
