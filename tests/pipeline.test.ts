@@ -277,10 +277,14 @@ describe("one-click update", () => {
     const done = await runToEnd(run, deps(account.client, artifact));
     expect(done.phase).toBe("succeeded");
     expect(done.steps.slice(1).every(step => step.status === "skipped")).toBe(true);
+    expect(account.client.d1SeedInstance).not.toHaveBeenCalled();
   });
 
-  it.each([true, false])("repairs missing v0.8 bindings (same SHA: %s) without replacing existing resources", async (sameSha) => {
+  it.each([[true, false], [false, false], [true, true], [false, true]])("repairs missing v0.8 bindings (same SHA: %s, instance support: %s) without replacing existing resources", async (sameSha, supportsInstance) => {
     const artifact = await release(1);
+    const migration = supportsInstance ? "0056_oauth_client_bindings.sql" : "0001_t0.sql";
+    artifact.migrations[0]!.name = migration;
+    artifact.manifest.files[0]!.path = "migrations/" + migration;
     const declared = artifact.manifest.config.bindings as { analyticsEngine: Array<{ binding: string; dataset: string }> };
     declared.analyticsEngine.push({ binding: "INVOCATION_METRICS", dataset: "insightflare_invocation_metrics" });
     const account = fakeAccount({ analyticsEngineEnabled: true });
@@ -298,6 +302,7 @@ describe("one-click update", () => {
       { name: "INSIGHTFLARE_DEPLOYMENT_SHA", type: "plain_text", text: sameSha ? sourceSha : "b".repeat(40) }
     ];
     account.workers.set("insightflare", oldBindings);
+    account.client.workerInfo.mockResolvedValue({ id: "f".repeat(32), name: "insightflare", subdomain: { enabled: true } });
     const old: WorkerVersion = { id: oldId, migration_tag: "v1", bindings: oldBindings };
     let candidate: WorkerVersion;
     let live = oldId;
@@ -317,7 +322,7 @@ describe("one-click update", () => {
       return deployments();
     });
     account.client.d1MigrationSnapshot.mockResolvedValue({ accountId, databaseId: dbId, bookmark: "",
-      tableNames: ["d1_migrations"], appliedNames: ["0001_t0.sql"] });
+      tableNames: ["d1_migrations"], appliedNames: [migration] });
     const overview = await accountOverview({ client: account.client, accountId,
       observed: { kind: "managed", accountId, workerName: "insightflare", deployedSha: sameSha ? sourceSha : "b".repeat(40),
         bindings: { database: true, kv: true, ingest: true }, issues: [] },
@@ -329,9 +334,16 @@ describe("one-click update", () => {
     expect(reviewDecision(overview, true, form)).toMatchObject({ available: true, blocked: false, mode: "update", repairBindings: true });
     const run = createRun({ id: "repair", intent: "update", accountId, sourceSha, artifactDigest: artifact.manifest.artifactDigest,
       legacyAdoptionApproved: false, now: 0 });
-    const done = await runToEnd(run, deps(account.client, artifact));
+    const d = deps(account.client, artifact);
+    const done = await runToEnd(run, d);
     expect(done.phase).toBe("succeeded");
     expect(live).toBe(newId);
+    if (supportsInstance) {
+      expect(account.client.d1SeedInstance).toHaveBeenCalledExactlyOnceWith(accountId, dbId, "https://insightflare.acme.workers.dev");
+      expect(d.checkHealth).toHaveBeenCalledBefore(account.client.d1SeedInstance);
+    } else {
+      expect(account.client.d1SeedInstance).not.toHaveBeenCalled();
+    }
     expect(account.workers.get("insightflare")).toContainEqual({ type: "analytics_engine", name: "INVOCATION_METRICS", dataset: "insightflare_invocation_metrics" });
     expect(account.workers.get("insightflare")).toContainEqual({ name: "CUSTOM", type: "plain_text", text: "preserved" });
     expect(account.client.createAccountToken).not.toHaveBeenCalled();
@@ -357,15 +369,18 @@ describe("one-click update", () => {
   it("rolls back to the previous version when the new one never becomes healthy", async () => {
     const artifact = await release(1);
     const account = fakeAccount();
+    artifact.migrations[0]!.name = "0056_oauth_client_bindings.sql";
+    artifact.manifest.files[0]!.path = "migrations/" + artifact.migrations[0]!.name;
     const run: PipelineRun = {
       ...createRun({ id: "run-3", intent: "update", accountId, sourceSha, artifactDigest: artifact.manifest.artifactDigest, legacyAdoptionApproved: false, now: 0 }),
-      state: { previousVersionId: "023e105f-2a42-4f8b-a1c1-73f6a2a30c0f", workerUrl: "https://insightflare.acme.workers.dev" }
+      state: { databaseId: "8a6f8ac3-8972-4f25-80d1-40ce170a1da9", previousVersionId: "023e105f-2a42-4f8b-a1c1-73f6a2a30c0f", workerUrl: "https://insightflare.acme.workers.dev" }
     };
     run.steps = run.steps.map(step => step.id === "health" ? step : { ...step, status: "done" });
     const done = await runToEnd(run, deps(account.client, artifact, false));
     expect(done.phase).toBe("failed");
     expect(done.failure?.code).toBe("ROLLED_BACK");
     expect(done.state.rolledBack).toBe(true);
+    expect(account.client.d1SeedInstance).not.toHaveBeenCalled();
     expect(account.client.createWorkerDeployment).toHaveBeenCalledWith(accountId, "insightflare", "023e105f-2a42-4f8b-a1c1-73f6a2a30c0f", expect.any(String));
     expect(() => retryRun(done, 5)).toThrow();
   });
