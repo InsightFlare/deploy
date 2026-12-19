@@ -10,7 +10,7 @@ The existing install/update/configure/uninstall funnel event names are retained.
 | `deploy_{mode}_plan_ready` | First ready plan snapshot in the existing deduplication window: domain selection, AE setup, migration counts, resource create/reuse, legacy adoption and migration flags where applicable. Uninstall records resource categories/counts. |
 | `deploy_{mode}_started` | Actual submitted choices, including password mode (never the password); uninstall records cleanup or installation. |
 | `deploy_step_settled` | A committed step transition: mode, step, status, machine-readable code, cumulative execution_ms and attempts. Skipped current-version steps have zero attempts/time. |
-| `deploy_{mode}_succeeded`, `deploy_run_failed` | Run outcome, domain and AE reader results, Worker activation/upload indicators, migration count, warnings, health retries, rollback, elapsed_ms and execution_ms. Failure also includes the failed step and code. |
+| `deploy_{mode}_succeeded`, `deploy_run_failed` | Run outcome, domain and AE reader results, Worker activation/upload indicators, migration count, warnings, health retries, rollback, elapsed_ms and execution_ms. Failure also includes the failed step and code. Install outcomes record password mode and Worker readiness (including reused Workers). |
 | `deploy_run_retried` | Retry accepted, previous failed step/code. |
 | `deploy_start_failed`, `deploy_advance_failed`, `deploy_uninstall_preview_failed` | API failures before/around execution, controlled error code and HTTP status. |
 | `deploy_star_clicked`, `deploy_dashboard_opened` | Clicks on the GitHub repository or deployed instance from the success screen; mode only. A repository click does not prove a star was added. |
@@ -29,3 +29,4 @@ Analytics is best-effort client delivery; it is not an authoritative audit log.
 Payloads are built from explicit categories, flags, numeric counts/timings and
 machine-readable codes. Do not send account/resource IDs, domain names, URLs,
 passwords, tokens, free-form error messages or note parameters.
+Failure and settled-step events can include fixed allow-listed error_reason, numeric cf_error_code, and upstream_http_status; these are not raw error messages or account identifiers.

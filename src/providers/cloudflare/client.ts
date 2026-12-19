@@ -58,6 +58,47 @@ function safeAssetPath(value: string): boolean {
     value.split("/").every(part => part.length > 0 && part !== "." && part !== ".." && /^[A-Za-z0-9_.-]+$/.test(part)));
 }
 
+/** Validate deterministic read-only installation inputs before provisioning. */
+export function validateWorkerSchedules(crons: string[]): void {
+  if (!Array.isArray(crons) || crons.length > 3 || crons.some(cron => typeof cron !== "string" || !/^[0-9*/,\- A-Za-z?#LW]{1,100}$/.test(cron))) {
+    throw new DeployError("INVALID_SOURCE", "Invalid Cron trigger list.", 400, undefined, "CRON_LIST");
+  }
+}
+function byteLength(content: WorkerModuleFile["content"] | WorkerAssetFile["content"]): number {
+  return content instanceof Blob ? content.size : content.byteLength;
+}
+export function validateFreshWorkerArtifact(mainModule: string, compatibilityDate: string, modules: WorkerModuleFile[], assets: WorkerAssetFile[]): void {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(compatibilityDate) || !Array.isArray(modules) ||
+      !modules.length || modules.length > 1000 || !modules.some(module => module.name === mainModule)) {
+    throw new DeployError("INVALID_SOURCE", "The new Worker upload is missing its entrypoint or compatibility date.", 400, undefined, "WORKER_ENTRYPOINT");
+  }
+  const moduleNames = new Set<string>();
+  let moduleBytes = 0;
+  for (const module of modules) {
+    if (!module || !safeModuleName(module.name) || moduleNames.has(module.name) || !MODULE_CONTENT_TYPES.has(module.contentType)) {
+      throw new DeployError("INVALID_SOURCE", "The new Worker upload contains an invalid or duplicate module.", 400, undefined, "WORKER_MODULE");
+    }
+    moduleNames.add(module.name);
+    moduleBytes += byteLength(module.content);
+  }
+  if (moduleBytes > 80 * 1024 * 1024) throw new DeployError("INVALID_SOURCE", "The Worker upload is too large.", 400, undefined, "WORKER_SIZE");
+  if (!Array.isArray(assets) || !assets.length || assets.length > 10000) {
+    throw new DeployError("INVALID_SOURCE", "The Worker build must contain a valid static asset set.", 400, undefined, "ASSET_SET");
+  }
+  let assetBytes = 0;
+  const assetPaths = new Set<string>();
+  for (const asset of assets) {
+    if (!asset || !safeAssetPath(asset.path) || assetPaths.has(asset.path)) {
+      throw new DeployError("INVALID_SOURCE", "The Worker build contains an invalid or duplicate asset path.", 400, undefined, "ASSET_PATH");
+    }
+    assetPaths.add(asset.path);
+    const size = byteLength(asset.content);
+    if (size > 25 * 1024 * 1024) throw new DeployError("INVALID_SOURCE", "A static asset exceeds the safe upload size limit.", 400, undefined, "ASSET_SIZE");
+    assetBytes += size;
+  }
+  if (assetBytes > 100 * 1024 * 1024) throw new DeployError("INVALID_SOURCE", "The total static asset upload exceeds the safe size limit.", 400, undefined, "ASSET_SIZE");
+}
+
 export interface CloudflareAccount { id: string; name: string }
 export interface WorkerScript { id: string; tag?: string; created_on?: string; modified_on?: string }
 export interface WorkerBuildTrigger {
@@ -212,7 +253,7 @@ export class CloudflareClient {
       const reason = payload?.errors?.[0]?.code;
       // Do not print upstream response bodies (they can contain confidential request data).
       throw new DeployError("UPSTREAM_UNAVAILABLE", `Cloudflare request failed (HTTP ${result.status}${reason ? `, code ${reason}` : ""}).`, result.status === 401 || result.status === 403 ? 403 : 502,
-        typeof reason === "number" ? reason : undefined);
+        typeof reason === "number" ? reason : undefined, "CLOUDFLARE_API", result.status);
     }
     return payload.result as T;
   }
@@ -651,7 +692,7 @@ export class CloudflareClient {
   async uploadWorkerAssets(accountId: string, scriptName: string, files: WorkerAssetFile[]): Promise<string> {
     assertWorkerTarget(accountId, scriptName);
     if (!Array.isArray(files) || files.length < 1 || files.length > 10000) {
-      throw new DeployError("INVALID_SOURCE", "The Worker build must contain a valid static asset set.");
+      throw new DeployError("INVALID_SOURCE", "The Worker build must contain a valid static asset set.", 400, undefined, "ASSET_SET");
     }
     const manifest: Record<string, { hash: string; size: number }> = {};
     // Keep raw bytes only; base64 is produced per upload batch to stay well inside Worker memory.
@@ -659,15 +700,15 @@ export class CloudflareClient {
     let totalBytes = 0;
     for (const file of files) {
       if (!file || !safeAssetPath(file.path) || Object.hasOwn(manifest, "/" + file.path)) {
-        throw new DeployError("INVALID_SOURCE", "The Worker build contains an invalid or duplicate asset path.");
+        throw new DeployError("INVALID_SOURCE", "The Worker build contains an invalid or duplicate asset path.", 400, undefined, "ASSET_PATH");
       }
       const bytes = file.content instanceof Uint8Array ? file.content : await toBytes(file.content);
       if (bytes.byteLength > 25 * 1024 * 1024) {
-        throw new DeployError("INVALID_SOURCE", "A static asset exceeds the safe upload size limit.");
+        throw new DeployError("INVALID_SOURCE", "A static asset exceeds the safe upload size limit.", 400, undefined, "ASSET_SIZE");
       }
       totalBytes += bytes.byteLength;
       if (totalBytes > 100 * 1024 * 1024) {
-        throw new DeployError("INVALID_SOURCE", "The total static asset upload exceeds the safe size limit.");
+        throw new DeployError("INVALID_SOURCE", "The total static asset upload exceeds the safe size limit.", 400, undefined, "ASSET_SIZE");
       }
       const dot = file.path.lastIndexOf(".");
       const extension = dot < 0 ? "" : file.path.slice(dot + 1);
@@ -675,7 +716,7 @@ export class CloudflareClient {
       manifest["/" + file.path] = { hash, size: bytes.byteLength };
       const existing = byHash.get(hash);
       if (existing && (existing.size !== bytes.byteLength || existing.contentType !== file.contentType)) {
-        throw new DeployError("INVALID_SOURCE", "A static asset hash collision was detected.");
+        throw new DeployError("INVALID_SOURCE", "A static asset hash collision was detected.", 400, undefined, "ASSET_HASH_COLLISION");
       }
       byHash.set(hash, { content: file.content, size: bytes.byteLength, contentType: file.contentType });
     }
@@ -910,13 +951,13 @@ export class CloudflareClient {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(input.compatibilityDate) || !Array.isArray(input.modules) ||
         input.modules.length < 1 || input.modules.length > 1000 ||
         !input.modules.some(module => module.name === input.mainModule)) {
-      throw new DeployError("INVALID_SOURCE", "The new Worker upload is missing its entrypoint or compatibility date.");
+      throw new DeployError("INVALID_SOURCE", "The new Worker upload is missing its entrypoint or compatibility date.", 400, undefined, "WORKER_ENTRYPOINT");
     }
     const names = new Set<string>();
     for (const binding of input.bindings) {
       if (!binding || typeof binding.name !== "string" || !BINDING_NAME.test(binding.name) ||
           typeof binding.type !== "string" || binding.type === "inherit" || names.has(binding.name)) {
-        throw new DeployError("INVALID_SOURCE", "The new Worker upload contains an invalid or duplicate binding.");
+        throw new DeployError("INVALID_SOURCE", "The new Worker upload contains an invalid or duplicate binding.", 400, undefined, "WORKER_BINDINGS");
       }
       names.add(binding.name);
     }
@@ -935,14 +976,14 @@ export class CloudflareClient {
     const moduleNames = new Set<string>();
     for (const module of input.modules) {
       if (!safeModuleName(module.name) || moduleNames.has(module.name) || !MODULE_CONTENT_TYPES.has(module.contentType)) {
-        throw new DeployError("INVALID_SOURCE", "The new Worker upload contains an invalid or duplicate module.");
+        throw new DeployError("INVALID_SOURCE", "The new Worker upload contains an invalid or duplicate module.", 400, undefined, "WORKER_MODULE");
       }
       moduleNames.add(module.name);
       const bytes = await toBytes(module.content);
       totalBytes += bytes.byteLength;
       form.append(module.name, new Blob([bytes as Uint8Array<ArrayBuffer>], { type: module.contentType }), module.name);
     }
-    if (totalBytes > 80 * 1024 * 1024) throw new DeployError("INVALID_SOURCE", "The Worker upload is too large.");
+    if (totalBytes > 80 * 1024 * 1024) throw new DeployError("INVALID_SOURCE", "The Worker upload is too large.", 400, undefined, "WORKER_SIZE");
     const result = await this.request<{ id?: string }>(
       `/accounts/${accountId}/workers/scripts/${encodeURIComponent(scriptName)}`,
       { method: "PUT", body: form }, 300000
@@ -952,11 +993,19 @@ export class CloudflareClient {
 
   async putWorkerSchedules(accountId: string, scriptName: string, crons: string[]): Promise<void> {
     assertWorkerTarget(accountId, scriptName);
-    if (!Array.isArray(crons) || crons.length > 3 || crons.some(cron => typeof cron !== "string" || !/^[0-9*/,\- A-Za-z?#LW]{1,100}$/.test(cron))) {
-      throw new DeployError("INVALID_SOURCE", "Invalid Cron trigger list.");
-    }
-    await this.sendJson(`PUT`, `/accounts/${accountId}/workers/scripts/${encodeURIComponent(scriptName)}/schedules`,
+    validateWorkerSchedules(crons);
+    // Replacing the same complete trigger list is idempotent. Retry only transient failures.
+    const put = () => this.sendJson("PUT", `/accounts/${accountId}/workers/scripts/${encodeURIComponent(scriptName)}/schedules`,
       crons.map(cron => ({ cron })));
+    try { await put(); }
+    catch (error) {
+      const transient = error instanceof DeployError
+        ? error.upstreamStatus === 429 || (error.upstreamStatus !== undefined && error.upstreamStatus >= 500)
+        : error instanceof Error && ["TimeoutError", "AbortError", "TypeError"].includes(error.name);
+      if (!transient) throw error;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      await put();
+    }
   }
 
   /** The account's workers.dev subdomain, or null when the account has never registered one. */

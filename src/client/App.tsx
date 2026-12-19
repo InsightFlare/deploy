@@ -17,7 +17,7 @@ import { nativeLocaleName } from "../lib/i18n/native-locale-names";
 import { useTheme } from "./theme-provider";
 import { api, ApiError, ANALYTICS_READER_SCOPES, CONNECT_URL, type Account, type AccountOverview, type RunView, type Session } from "./api";
 import { track, trackOAuthCallback, trackOAuthStart, trackPlan } from "./analytics";
-import { reviewProperties, runMode, runProperties, settledStepProperties, uninstallProperties } from "./analytics-properties";
+import { reviewProperties, runMode, runProperties, settledStepProperties, uninstallProperties, failureProperties } from "./analytics-properties";
 import { ConfirmOperation, Notice, errorText, useI18n } from "./ui";
 import { AutoResizer } from "@insightflare/ui/auto-resizer";
 import { AutoTransition } from "@insightflare/ui/auto-transition";
@@ -32,7 +32,8 @@ const FOLLOW_POLL_MS = 3000;
 const sleep = (ms: number) => new Promise(resolve => window.setTimeout(resolve, ms));
 const analyticsError = (error: unknown) => ({
   code: error instanceof ApiError && /^[A-Z_]{1,40}$/.test(error.code) ? error.code : "UNKNOWN",
-  http_status: error instanceof ApiError ? error.status : 0
+  http_status: error instanceof ApiError ? error.status : 0,
+  ...(error instanceof ApiError ? failureProperties(error.details) : {})
 });
 
 export function App() {

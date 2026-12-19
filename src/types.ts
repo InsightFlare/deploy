@@ -28,11 +28,35 @@ export class DeployError extends Error {
     message: string,
     public readonly status = 400,
     /** Cloudflare API error code, when the failure came from the Cloudflare API. */
-    public readonly cloudflareCode?: number
+    public readonly cloudflareCode?: number,
+    /** Fixed, non-sensitive diagnostic category (never a message or identifier). */
+    public readonly reason?: string,
+    public readonly upstreamStatus?: number
   ) {
     super(message);
     this.name = "DeployError";
   }
+}
+
+export interface FailureDetails {
+  cloudflareCode?: number;
+  upstreamStatus?: number;
+  reason?: string;
+}
+
+/** Explicit allow-list of fixed diagnostic keys, never raw upstream text or user data. */
+export function safeFailureDetails(value: FailureDetails): FailureDetails {
+  const reasons = new Set([
+    "ADMIN_PASSWORD_INVALID", "INSTALL_INPUTS", "MANIFEST_BINDINGS", "MANIFEST_VARIABLES",
+    "DO_MIGRATIONS", "CRON_LIST", "WORKER_ENTRYPOINT", "WORKER_MODULE", "WORKER_SIZE",
+    "WORKER_BINDINGS", "ASSET_SET", "ASSET_PATH", "ASSET_SIZE", "ASSET_HASH_COLLISION",
+    "CLOUDFLARE_API", "NETWORK", "TIMEOUT", "RELEASE_ARTIFACT"
+  ]);
+  return {
+    ...(Number.isSafeInteger(value.cloudflareCode) && value.cloudflareCode! > 0 ? { cloudflareCode: value.cloudflareCode } : {}),
+    ...(Number.isInteger(value.upstreamStatus) && value.upstreamStatus! >= 100 && value.upstreamStatus! <= 599 ? { upstreamStatus: value.upstreamStatus } : {}),
+    ...(value.reason && reasons.has(value.reason) ? { reason: value.reason } : {})
+  };
 }
 
 /** Cloudflare refuses Analytics Engine bindings until the account enables Analytics Engine once. */

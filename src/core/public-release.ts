@@ -64,7 +64,7 @@ export interface ReleaseManifest {
 }
 
 function reject(message: string, status = 502): never {
-  throw new DeployError("INVALID_SOURCE", "Public Deploy artifact rejected: " + message, status);
+  throw new DeployError("INVALID_SOURCE", "Public Deploy artifact rejected: " + message, status, undefined, "RELEASE_ARTIFACT");
 }
 function safeFileName(name: string): boolean {
   if (name === "database/schema.sql") return true;

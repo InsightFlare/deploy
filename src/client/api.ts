@@ -1,5 +1,6 @@
 import type { UninstallPlan } from "../core/uninstall";
 import type { PipelineRun } from "../core/pipeline";
+import { safeFailureDetails, type FailureDetails } from "../types";
 import type { AccountOverview } from "../core/overview";
 
 export type { PipelineRun, AccountOverview };
@@ -23,7 +24,7 @@ interface AdvanceView extends RunView {
 }
 
 export class ApiError extends Error {
-  constructor(public readonly status: number, public readonly code: string, message: string) {
+  constructor(public readonly status: number, public readonly code: string, message: string, public readonly details: FailureDetails = {}) {
     super(message);
   }
 }
@@ -35,9 +36,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   } catch {
     throw new ApiError(0, "NETWORK", "Network request failed.");
   }
-  const data = await response.json().catch(() => null) as (T & { error?: { code?: string; message?: string } }) | null;
+  const data = await response.json().catch(() => null) as (T & { error?: { code?: string; message?: string } & FailureDetails }) | null;
   if (!response.ok) {
-    throw new ApiError(response.status, data?.error?.code ?? "HTTP", data?.error?.message ?? "");
+    throw new ApiError(response.status, data?.error?.code ?? "HTTP", data?.error?.message ?? "", safeFailureDetails(data?.error ?? {}));
   }
   if (data === null) throw new ApiError(response.status, "INVALID_RESPONSE", "");
   return data;

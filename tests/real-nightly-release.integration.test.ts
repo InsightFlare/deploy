@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { validateFreshInstallRelease } from "../src/core/install-plan";
 import { planD1Migrations } from "../src/core/d1-migrations";
 import { gunzipSync } from "node:zlib";
 import { readFile } from "node:fs/promises";
@@ -39,6 +40,7 @@ describe.skipIf(!archivePath)("offline complete official build through one-file 
     const resolved = await resolveLatestPublicNightly(fetcher);
     expect(resolved.sha).toBe(sha);
     const verified = await downloadVerifiedPublicRelease(resolved, fetcher);
+    expect(() => validateFreshInstallRelease(verified, "12345678")).not.toThrow();
     expect(verified.artifact.summary.moduleCount).toBe(manifest.totals.modules);
     expect(verified.artifact.summary.assetCount).toBe(manifest.totals.assets);
     expect(verified.migrations).toHaveLength(manifest.totals.migrations);

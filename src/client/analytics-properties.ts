@@ -1,9 +1,15 @@
 import type { AccountOverview, PipelineRun, PipelineStep } from "./api";
 import type { UninstallPlan } from "../core/uninstall";
+import { safeFailureDetails, type FailureDetails } from "../types";
 
 export type EventProperties = Record<string, string | number | boolean>;
 const props = (values: Record<string, string | number | boolean | undefined>): EventProperties =>
   Object.fromEntries(Object.entries(values).filter((entry): entry is [string, string | number | boolean] => entry[1] !== undefined));
+
+export function failureProperties(value: FailureDetails = {}): EventProperties {
+  const { cloudflareCode, upstreamStatus, reason } = safeFailureDetails(value);
+  return props({ cf_error_code: cloudflareCode, upstream_http_status: upstreamStatus, error_reason: reason });
+}
 
 export function runMode(run: PipelineRun) {
   return run.intent === "update" && (run.configurationOnly || run.state.previousSha === run.sourceSha)
@@ -40,6 +46,9 @@ export function runProperties(run: PipelineRun): EventProperties {
   const executionComplete = run.steps.every(item => item.status === "pending" || item.note?.code === "ALREADY_CURRENT" && item.status === "skipped" || item.executionMs !== undefined);
   return props({
     mode: runMode(run),
+    ...(run.failure ? failureProperties(run.failure) : {}),
+    password_mode: run.intent === "install" ? run.customAdminPassword ? "custom" : "generated" : undefined,
+    worker_ready: run.intent === "install" && run.phase !== "running" ? ["done", "warning"].includes(step("worker")?.status ?? "") : undefined,
     ...(run.uninstallPlan ? uninstallProperties(run.uninstallPlan) : {}),
     custom_domain: Boolean(run.customDomain),
     ae_reader_authorized: run.intent === "uninstall" ? undefined : !run.analyticsReaderNotAuthorized,
@@ -64,7 +73,7 @@ export function settledStepProperties(previous: PipelineRun, current: PipelineRu
     const before = previous.steps.find(item => item.id === step.id);
     if (settledIds && !settledIds.includes(step.id)) return [];
     if (!before || before.status !== "pending" || step.status === "pending") return [];
-    return [props({ mode: runMode(current), step: step.id, status: step.status, code: step.note?.code,
+    return [props({ mode: runMode(current), step: step.id, status: step.status, code: step.note?.code, ...failureProperties(step.note),
       execution_ms: step.executionMs ?? (step.status === "skipped" && step.note?.code === "ALREADY_CURRENT" ? 0 : undefined), attempts: step.attempts ?? (step.status === "skipped" && step.note?.code === "ALREADY_CURRENT" ? 0 : undefined) })];
   });
 }

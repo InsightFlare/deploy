@@ -2,7 +2,7 @@ import { Hono } from "hono";
 import type { Env } from "./types";
 import { localeFromPath, requestLocale, localeCookie } from "./lib/i18n/page-request";
 import { localeToHtmlLang } from "./lib/i18n/config";
-import { DeployError } from "./types";
+import { DeployError, safeFailureDetails } from "./types";
 import { resolveLatestMain } from "./core/source";
 import { githubFetcher } from "./core/github";
 import { CloudflareClient } from "./providers/cloudflare/client";
@@ -20,7 +20,7 @@ const ACCOUNT = /^[a-f0-9]{32}$/i;
 
 app.onError((error, c) => {
   if (error instanceof DeployError) {
-    return c.json({ error: { code: error.code, message: error.message } }, error.status as 400 | 401 | 403 | 409 | 502 | 503, { "Cache-Control": "no-store" });
+    return c.json({ error: { code: error.code, message: error.message, ...safeFailureDetails(error) } }, error.status as 400 | 401 | 403 | 409 | 502 | 503, { "Cache-Control": "no-store" });
   }
   // Logged for Workers Logs; the client only gets the error class, never upstream bodies or tokens.
   const name = error instanceof Error ? error.name : "Error";

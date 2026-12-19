@@ -1,7 +1,8 @@
 import { DeployError } from "../types";
 import { planDurableObjectMigrations } from "./do-migrations";
 import type { ReleaseArtifact } from "./public-release";
-import type { WorkerMigrations } from "../providers/cloudflare/client";
+import { validateFreshWorkerArtifact, validateWorkerSchedules, type WorkerMigrations } from "../providers/cloudflare/client";
+import { validAdminPassword } from "../lib/admin-password";
 
 /** Resource names a fresh installation creates (or adopts when still empty). */
 export const INSTALL_NAMES = {
@@ -32,7 +33,7 @@ function manifestBindings(release: ReleaseArtifact): ManifestBindings {
     JSON.stringify(kv) === JSON.stringify(["SITE_SETTINGS_KV"]) &&
     durableObjects.some(item => item.name === "INGEST_DO" && item.className === "IngestDurableObject");
   if (!valid) {
-    throw new DeployError("INVALID_SOURCE", "The release manifest declares bindings this installer does not recognise.", 409);
+    throw new DeployError("INVALID_SOURCE", "The release manifest declares bindings this installer does not recognise.", 409, undefined, "MANIFEST_BINDINGS");
   }
   return { durableObjects, d1, kv, analyticsEngine };
 }
@@ -68,15 +69,10 @@ export function planFreshInstall(release: ReleaseArtifact, input: FreshInstallIn
   if (!/^[a-f0-9]{40}$/.test(sha) ||
       !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(input.databaseId) ||
       !/^[a-f0-9]{32}$/.test(input.kvNamespaceId) || !/^[a-f0-9]{32}$/.test(input.accountId) ||
-      input.mainSecret.length < 32 || input.adminPassword.length < 12) {
-    throw new DeployError("INVALID_SOURCE", "Incomplete inputs for a new installation.");
+      input.mainSecret.length < 32) {
+    throw new DeployError("INVALID_SOURCE", "Incomplete inputs for a new installation.", 400, undefined, "INSTALL_INPUTS");
   }
-  const declared = manifestBindings(release);
-  const config = release.manifest.config;
-  const vars = Object.entries(config.vars ?? {});
-  if (vars.some(([name, value]) => !NAME.test(name) || typeof value !== "string")) {
-    throw new DeployError("INVALID_SOURCE", "The release manifest declares invalid variables.", 409);
-  }
+  const { declared, config, vars, migrations } = validateFreshInstallRelease(release, input.adminPassword);
   const bindings: Array<Record<string, unknown>> = [
     { type: "d1", name: "DB", id: input.databaseId },
     { type: "kv_namespace", name: "SITE_SETTINGS_KV", namespace_id: input.kvNamespaceId },
@@ -93,8 +89,6 @@ export function planFreshInstall(release: ReleaseArtifact, input: FreshInstallIn
     { type: "secret_text", name: "MAIN_SECRET", text: input.mainSecret },
     { type: "secret_text", name: "BOOTSTRAP_ADMIN_PASSWORD", text: input.adminPassword }
   ];
-  const migrations = planDurableObjectMigrations(null, release.artifact.config.migrations);
-  if (!migrations) throw new DeployError("INVALID_SOURCE", "The release has no Durable Object migrations.", 409);
   const assetConfig = (config as { assetConfig?: FreshInstallUpload["assetConfig"] }).assetConfig ??
     { html_handling: "auto-trailing-slash", not_found_handling: "none" };
   return {
@@ -107,6 +101,36 @@ export function planFreshInstall(release: ReleaseArtifact, input: FreshInstallIn
     crons: [...(config.crons ?? [])],
     analyticsEngineDatasets: declared.analyticsEngine.map(item => item.dataset)
   };
+}
+
+/** Read-only preflight: reject deterministic release/password failures before creating resources. */
+export function validateFreshInstallRelease(release: ReleaseArtifact, password: string) {
+  if (!validAdminPassword(password)) {
+    throw new DeployError("INVALID_SOURCE", "The administrator password must be 8 to 128 printable characters.", 400, undefined, "ADMIN_PASSWORD_INVALID");
+  }
+  const declared = manifestBindings(release);
+  const config = release.manifest.config;
+  const vars = Object.entries(config.vars ?? {});
+  if (vars.some(([name, value]) => !NAME.test(name) || typeof value !== "string")) {
+    throw new DeployError("INVALID_SOURCE", "The release manifest declares invalid variables.", 409, undefined, "MANIFEST_VARIABLES");
+  }
+  const names = ["DB", "SITE_SETTINGS_KV", "ASSETS", "INSIGHTFLARE_AE_ACCOUNT_ID",
+    "INSIGHTFLARE_ANALYTICS_ENGINE_DISABLED", "INSIGHTFLARE_DEPLOYMENT_SHA", "MAIN_SECRET", "BOOTSTRAP_ADMIN_PASSWORD",
+    ...declared.durableObjects.map(item => item.name), ...declared.analyticsEngine.map(item => item.binding),
+    ...vars.map(([name]) => name)];
+  if (new Set(names).size !== names.length) {
+    throw new DeployError("INVALID_SOURCE", "The release has duplicate or reserved bindings.", 409, undefined, "MANIFEST_BINDINGS");
+  }
+  let migrations: WorkerMigrations | null;
+  try { migrations = planDurableObjectMigrations(null, release.artifact.config.migrations); }
+  catch (error) {
+    if (error instanceof DeployError) throw new DeployError(error.code, error.message, error.status, undefined, "DO_MIGRATIONS");
+    throw error;
+  }
+  if (!migrations) throw new DeployError("INVALID_SOURCE", "The release has no Durable Object migrations.", 409, undefined, "DO_MIGRATIONS");
+  validateFreshWorkerArtifact(config.mainModule, config.compatibilityDate, release.artifact.modules, release.artifact.assets);
+  validateWorkerSchedules(config.crons ?? []);
+  return { declared, config, vars, migrations };
 }
 
 const PASSWORD_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";

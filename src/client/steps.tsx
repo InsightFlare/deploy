@@ -16,6 +16,7 @@ import { AutoResizer } from "@insightflare/ui/auto-resizer";
 import { AutoTransition } from "@insightflare/ui/auto-transition";
 import type { Account, AccountOverview, PipelineRun, PipelineStep, RunView, Session } from "./api";
 import { isHostname } from "../lib/hostname";
+import { validAdminPassword } from "../lib/admin-password";
 import { runMode } from "./analytics-properties";
 import { ANALYTICS_ENGINE_URL, CLOUDFLARE_WORKER_URL, CONNECT_URL } from "./api";
 import { ConfirmOperation, CopyValue, Eyebrow, Notice, shortSha, type Translate } from "./ui";
@@ -143,7 +144,7 @@ export function reviewDecision(overview: AccountOverview, readerMissing: boolean
     (configureOnly || reader === "missing" || reader === "switched-off" || Boolean(install?.analyticsDatasets.length));
   const custom = form.passwordMode === "custom";
   const passwordProblem = !install || !custom ? null
-    : form.password.length < 8 || form.password.length > 128 ? "adminPasswordTooShort" as const
+    : !validAdminPassword(form.password) ? "adminPasswordTooShort" as const
     : form.password !== form.repeat ? "adminPasswordMismatch" as const : null;
   const needsAdoption = Boolean(update?.legacyAdoptionRequired);
   const mode: ReviewMode | null = install ? "install" : update ? (readerOnly ? "configure" : "update") : null;

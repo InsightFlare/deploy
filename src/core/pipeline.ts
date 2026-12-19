@@ -1,10 +1,10 @@
-import { DeployError, CF_ANALYTICS_ENGINE_NOT_ENABLED } from "../types";
+import { DeployError, CF_ANALYTICS_ENGINE_NOT_ENABLED, safeFailureDetails, type FailureDetails } from "../types";
 import type { CloudflareClient } from "../providers/cloudflare/client";
 import { discoverDeployment } from "../providers/cloudflare/discovery";
 import type { ReleaseArtifact } from "./public-release";
 import { planD1Migrations } from "./d1-migrations";
 import { applyManualD1Migrations } from "./d1-manual";
-import { INSTALL_NAMES, planFreshInstall, generateRootSecret } from "./install-plan";
+import { INSTALL_NAMES, planFreshInstall, generateRootSecret, validateFreshInstallRelease } from "./install-plan";
 import { previewVersionUpgrade, activateStagedUpgrade, findVerifiedStagedCandidates } from "./upgrade-versions";
 import { stageReviewedUpgrade, analyticsEngineSwitchedOff, missingAnalyticsBindings, releaseAnalyticsDatasets } from "./stage-artifact";
 import { executeUninstallStep, type UninstallPlan, type UninstallClient } from "./uninstall";
@@ -29,7 +29,7 @@ export type StepStatus = "pending" | "done" | "skipped" | "warning" | "failed";
 export type PipelinePhase = "running" | "succeeded" | "failed";
 
 /** Machine-readable outcome; the UI localises `code`, `message` is English detail. */
-export interface StepNote {
+export interface StepNote extends FailureDetails {
   code: string;
   params?: Record<string, string | number>;
   message?: string;
@@ -84,7 +84,7 @@ export interface PipelineRun {
   phase: PipelinePhase;
   steps: PipelineStep[];
   state: PipelineState;
-  failure?: { step: PipelineStepId; code: string; message: string };
+  failure?: { step: PipelineStepId; code: string; message: string } & FailureDetails;
 }
 
 export const INSTALL_STEPS: InstallStepId[] = ["verify", "database", "kv", "migrate", "worker", "schedules", "subdomain", "domain", "analytics", "health"];
@@ -200,11 +200,14 @@ export async function advanceRun(run: PipelineRun, deps: PipelineDeps): Promise<
     const code = error instanceof DeployError ? error.code : "UPSTREAM_UNAVAILABLE";
     const message = error instanceof Error ? error.message : "The step failed.";
     const rolledBack = ctx.state.rolledBack === true;
+    const details = safeFailureDetails(error instanceof DeployError ? error
+      : { reason: error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name) ? "TIMEOUT"
+        : error instanceof TypeError ? "NETWORK" : undefined });
     return {
       ...run, phase: "failed", updatedAt: deps.now(), state: { ...ctx.state },
       steps: run.steps.map((item, i) => i === index
-        ? { id: item.id, status: "failed", ...timing(), note: { code: rolledBack ? "ROLLED_BACK" : code, message } } : item),
-      failure: { step: step.id, code: rolledBack ? "ROLLED_BACK" : code, message }
+        ? { id: item.id, status: "failed", ...timing(), note: { code: rolledBack ? "ROLLED_BACK" : code, message, ...details } } : item),
+      failure: { step: step.id, code: rolledBack ? "ROLLED_BACK" : code, message, ...details }
     };
   }
   const state = { ...ctx.state, ...(result.state ?? {}) };
@@ -281,6 +284,7 @@ class StepContext {
 
   private async verifyInstall(): Promise<StepResult> {
     const release = await this.loadRelease();
+    validateFreshInstallRelease(release, await this.deps.adminPassword());
     const observed = await discoverDeployment(this.client, this.account);
     if (observed.kind !== "not-installed") {
       throw new DeployError("UNAVAILABLE", "A Worker named insightflare already exists in this account; use update instead.", 409);
@@ -301,6 +305,10 @@ class StepContext {
     if (this.state.databaseId) return { status: "done" };
     const existing = (await this.client.d1Databases(this.account)).find(db => db.name === INSTALL_NAMES.database);
     if (existing) {
+      // Recheck after verify: an earlier attempt may have created the DB, or its contents may have changed.
+      if (!(await this.databaseIsReusable(existing.uuid, await this.loadRelease()))) {
+        throw new DeployError("UNAVAILABLE", "The existing D1 database is no longer safe to reuse.", 409);
+      }
       return { status: "done", note: { code: "REUSED", params: { name: existing.name } }, state: { databaseId: existing.uuid } };
     }
     const created = await this.client.createD1Database(this.account, INSTALL_NAMES.database);
@@ -319,12 +327,16 @@ class StepContext {
 
   private async worker(): Promise<StepResult> {
     const release = await this.loadRelease();
-    const names = await this.client.workerNames(this.account);
-    if (names.includes(INSTALL_NAMES.worker)) {
-      // An earlier attempt may have uploaded it and lost the response.
-      const observed = await discoverDeployment(this.client, this.account);
-      if (observed.kind === "managed" && observed.deployedSha === this.run.sourceSha) {
-        return { status: "done", note: { code: "REUSED", params: { name: INSTALL_NAMES.worker } } };
+    const observed = await discoverDeployment(this.client, this.account);
+    if (observed.kind !== "not-installed") {
+      // An earlier upload may have succeeded before its response/checkpoint was lost.
+      const bindings = await this.client.settings(this.account, INSTALL_NAMES.worker);
+      if (observed.kind === "managed" && observed.deployedSha === this.run.sourceSha &&
+          bindings.some(b => b.name === "DB" && b.type === "d1" && b.database_id === this.state.databaseId) &&
+          bindings.some(b => b.name === "SITE_SETTINGS_KV" && b.type === "kv_namespace" && b.namespace_id === this.state.kvNamespaceId)) {
+        const enabled = !analyticsEngineSwitchedOff(bindings) && !missingAnalyticsBindings(bindings, releaseAnalyticsDatasets(release)).length;
+        return { status: "done", note: { code: "REUSED", params: { name: INSTALL_NAMES.worker } },
+          state: { analyticsEngine: enabled ? "enabled" : "disabled" } };
       }
       throw new DeployError("UNAVAILABLE", "A different Worker named insightflare appeared during installation.", 409);
     }

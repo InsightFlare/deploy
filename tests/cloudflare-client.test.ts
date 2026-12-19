@@ -379,3 +379,23 @@ describe("Analytics Engine status probe", () => {
     expect(await new CloudflareClient("token", down as unknown as typeof fetch).analyticsEngineStatus(accountId)).toBe("unknown");
   });
 });
+
+describe("idempotent Cron registration", () => {
+  it("retries a transient upstream response once with the identical trigger list", async () => {
+    const mock = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(init?.method).toBe("PUT");
+      expect(JSON.parse(String(init?.body))).toEqual([{ cron: "*/30 * * * *" }]);
+      return mock.mock.calls.length === 1
+        ? Response.json({ success: false, errors: [{ code: 1234 }] }, { status: 503 })
+        : Response.json({ success: true, result: [] });
+    });
+    await new CloudflareClient("token", mock as unknown as typeof fetch).putWorkerSchedules(accountId, "insightflare", ["*/30 * * * *"]);
+    expect(mock).toHaveBeenCalledTimes(2);
+  });
+  it("does not retry permission failures and retains only the numeric upstream diagnostic", async () => {
+    const mock = vi.fn(async () => Response.json({ success: false, errors: [{ code: 10000, message: "private-token" }] }, { status: 403 }));
+    await expect(new CloudflareClient("token", mock as unknown as typeof fetch).putWorkerSchedules(accountId, "insightflare", ["*/30 * * * *"]))
+      .rejects.toMatchObject({ code: "UPSTREAM_UNAVAILABLE", cloudflareCode: 10000, upstreamStatus: 403, reason: "CLOUDFLARE_API" });
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+});

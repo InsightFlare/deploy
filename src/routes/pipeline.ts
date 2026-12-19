@@ -13,6 +13,8 @@ import { advanceRun, createRun, retryRun, type PipelineRun, type PipelineIntent,
 import { createUninstallRun } from "../core/pipeline";
 import { previewUninstall } from "../core/uninstall";
 import { generatePassword } from "../core/install-plan";
+import { validAdminPassword } from "../lib/admin-password";
+export { validAdminPassword } from "../lib/admin-password";
 import { runStore, RUN_RETENTION_MS, type StoredRun } from "../session/runs";
 import { assertSameOrigin, userToken, grantedScopes, ANALYTICS_READER_SCOPES } from "../security/oauth";
 import { sealToken, unsealToken } from "../security/crypto";
@@ -89,10 +91,6 @@ async function resolveCustomDomain(
   return { zoneId: zone.id, zoneName: zone.name, hostname };
 }
 
-/** 8–128 printable characters, matching InsightFlare's own minimum. */
-export function validAdminPassword(value: unknown): value is string {
-  return typeof value === "string" && value.length >= 8 && value.length <= 128 && Array.from(value).every(ch => ch.charCodeAt(0) >= 32 && ch.charCodeAt(0) !== 127);
-}
 
 /**
  * A generated bootstrap password is shown only once the installation has
@@ -180,7 +178,7 @@ pipelineRoutes.post("/:accountId/run", async c => {
   }
   const chosenPassword = body.adminPassword === undefined || body.adminPassword === "" ? null : body.adminPassword;
   if (chosenPassword !== null && !validAdminPassword(chosenPassword)) {
-    throw new DeployError("INVALID_SOURCE", "The administrator password must be 8 to 128 printable characters.");
+    throw new DeployError("INVALID_SOURCE", "The administrator password must be 8 to 128 printable characters.", 400, undefined, "ADMIN_PASSWORD_INVALID");
   }
   const client = await authorizedClient(c, accountId);
   const observed = await discoverDeployment(client, accountId);

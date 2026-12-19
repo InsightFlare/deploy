@@ -120,6 +120,7 @@ function fakeAccount(options: { domainConflict?: boolean; analyticsEngineEnabled
         ...(b.type === "d1" ? { database_id: String(b.id) } : {}),
         ...(b.type === "kv_namespace" ? { namespace_id: String(b.namespace_id) } : {}),
         ...(b.class_name ? { class_name: String(b.class_name) } : {}),
+        ...(b.dataset ? { dataset: String(b.dataset) } : {}),
         ...(b.type === "plain_text" ? { text: String(b.text) } : {})
       })));
       calls.push("upload:" + input.bindings.filter(b => b.type === "analytics_engine").length);
@@ -383,6 +384,67 @@ describe("one-click update", () => {
     expect(account.client.d1SeedInstance).not.toHaveBeenCalled();
     expect(account.client.createWorkerDeployment).toHaveBeenCalledWith(accountId, "insightflare", "023e105f-2a42-4f8b-a1c1-73f6a2a30c0f", expect.any(String));
     expect(() => retryRun(done, 5)).toThrow();
+  });
+});
+
+describe("install preflight and recovery regression", () => {
+  it.each(["12345678", "12345678901", "密码也可以是中文字符"])("installs with an accepted custom password", async password => {
+    const artifact = await release(1);
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    const d = { ...deps(account.client, artifact), adminPassword: async () => password };
+    const done = await runToEnd(installRun(artifact), d);
+    expect(done.phase).toBe("succeeded");
+    const upload = account.client.uploadNewWorkerScript.mock.calls[0]?.[2];
+    expect(upload?.bindings.find(b => b.name === "BOOTSTRAP_ADMIN_PASSWORD")?.text).toBe(password);
+  });
+
+  it("rejects invalid password, manifest and asset path before creating any resources", async () => {
+    for (const reason of ["ADMIN_PASSWORD_INVALID", "MANIFEST_VARIABLES", "ASSET_PATH", "CRON_LIST"]) {
+      const artifact = await release(1);
+      if (reason === "MANIFEST_VARIABLES") artifact.manifest.config.vars = { "bad-name": "x" };
+      if (reason === "ASSET_PATH") artifact.artifact.assets[0]!.path = "invalid path.html";
+      if (reason === "CRON_LIST") artifact.manifest.config.crons = ["!"];
+      const account = fakeAccount({ analyticsEngineEnabled: true });
+      const d = { ...deps(account.client, artifact), adminPassword: async () => reason === "ADMIN_PASSWORD_INVALID" ? "short" : "12345678" };
+      const failed = await runToEnd(installRun(artifact), d);
+      expect(failed.failure).toMatchObject({ step: "verify", code: "INVALID_SOURCE", reason });
+      expect(account.client.createD1Database).not.toHaveBeenCalled();
+      expect(account.client.createKvNamespace).not.toHaveBeenCalled();
+      expect(account.client.uploadNewWorkerScript).not.toHaveBeenCalled();
+    }
+  });
+
+  it("resumes a Cron failure without recreating resources or uploading the Worker again", async () => {
+    const artifact = await release(1);
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    account.client.putWorkerSchedules.mockRejectedValueOnce(new DeployError("UPSTREAM_UNAVAILABLE", "upstream", 502, 1234, "CLOUDFLARE_API", 503));
+    const d = deps(account.client, artifact);
+    const failed = await runToEnd(installRun(artifact), d);
+    expect(failed.failure).toMatchObject({ step: "schedules", code: "UPSTREAM_UNAVAILABLE", cloudflareCode: 1234, upstreamStatus: 503, reason: "CLOUDFLARE_API" });
+    const done = await runToEnd(retryRun(failed, 2000), d);
+    expect(done.phase).toBe("succeeded");
+    expect(account.client.createD1Database).toHaveBeenCalledTimes(1);
+    expect(account.client.createKvNamespace).toHaveBeenCalledTimes(1);
+    expect(account.client.uploadNewWorkerScript).toHaveBeenCalledTimes(1);
+    expect(account.client.putWorkerSchedules).toHaveBeenCalledTimes(2);
+  });
+
+  it("reuses the exact uploaded Worker if its upload response was lost", async () => {
+    const artifact = await release(1);
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    const original = account.client.uploadNewWorkerScript.getMockImplementation()!;
+    account.client.uploadNewWorkerScript.mockImplementationOnce(async (...args) => {
+      await original(...args);
+      throw new DeployError("UPSTREAM_UNAVAILABLE", "lost response", 502);
+    });
+    const d = deps(account.client, artifact);
+    const failed = await runToEnd(installRun(artifact), d);
+    expect(failed.failure?.step).toBe("worker");
+    const done = await runToEnd(retryRun(failed, 2000), d);
+    expect(done.phase, JSON.stringify(done.failure)).toBe("succeeded");
+    expect(done.steps.find(step => step.id === "worker")?.note?.code).toBe("REUSED");
+    expect(done.state.analyticsEngine).toBe("enabled");
+    expect(account.client.uploadNewWorkerScript).toHaveBeenCalledTimes(1);
   });
 });
 
