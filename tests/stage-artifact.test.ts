@@ -263,13 +263,15 @@ describe("Workers AI and Durable Object bindings", () => {
     });
     return next;
   }
-  it("adds what an older installation lacks, with the class migration", () => {
-    const old = { ...active(), migration_tag: "v3" };
+  it("refuses a new class in the review, before anything is changed", () => {
+    expect(() => planStagedUpgrade(withAi(), { ...active(), migration_tag: "v3" }, reviewed)).toThrow("adds the Durable Object class AiUsageLedger");
+  });
+  it("adds what an older installation lacks", () => {
+    const old = { ...active(), migration_tag: "v4" };
     const proposal = planStagedUpgrade(withAi(), old, reviewed);
     expect(proposal.upload.bindings).toContainEqual(ai);
     expect(proposal.upload.bindings).toContainEqual(ledger);
     expect(proposal.upload.bindings!.filter(b => b.name === "INGEST_DO")).toEqual([{ type: "inherit", name: "INGEST_DO", version_id: activeId }]);
-    expect(proposal.upload.migrations).toEqual({ old_tag: "v3", new_tag: "v4", steps: [{ new_sqlite_classes: ["AiUsageLedger"] }] });
     const candidate: WorkerVersion = {
       id: stagedId, annotations: { "workers/tag": sha },
       bindings: [...old.bindings!, { type: "plain_text", name: "INSIGHTFLARE_DEPLOYMENT_SHA", text: sha }, ledger]

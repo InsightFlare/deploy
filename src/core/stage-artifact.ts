@@ -257,9 +257,18 @@ export function planStagedUpgrade(
     ...(switchingOn ? [{ name: AE_DISABLED_FLAG, binding: { type: "plain_text", name: AE_DISABLED_FLAG, text: "0" } }] : [])
   ]);
   const platformBindings = pack.config.platformBindings ?? [];
+  const missingPlatform = missingPlatformBindings(oldBindings, platformBindings);
+  const createdNow = new Set((migrations?.steps ?? []).flatMap(step => [...(step.new_classes ?? []), ...(step.new_sqlite_classes ?? [])]));
+  for (const item of missingPlatform) {
+    // Cloudflare answers 100123: the class must be live before a version can bind it.
+    // Refuse here, in the review, instead of after the D1 migrations.
+    if (item.type === "durable_object_namespace" && createdNow.has(item.class_name)) {
+      throw new DeployError("UNAVAILABLE", "This release adds the Durable Object class " + item.class_name + ", which InsightFlare Deploy cannot add to an existing Worker in one update.", 409);
+    }
+  }
   const added: Array<Record<string, unknown>> = [
     ...(listsAssets ? [] : [{ ...ASSETS_BINDING }]),
-    ...missingPlatformBindings(oldBindings, platformBindings).map(item => ({ ...item }))
+    ...missingPlatform.map(item => ({ ...item }))
   ];
   if (enableAe) {
     for (const item of missingAnalyticsBindings(oldBindings, enableAe.datasets)) {
