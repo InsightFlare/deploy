@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { planStagedUpgrade, stageReviewedUpgrade, verifyUploadedCandidate, type PinnedArtifact, type ReviewedStaging } from "../src/core/stage-artifact";
+import { planStagedUpgrade, releasePlatformBindings, stageReviewedUpgrade, verifyUploadedCandidate, type PinnedArtifact, type ReviewedStaging } from "../src/core/stage-artifact";
 import type { WorkerVersion, WorkerVersionUpload, WorkerBinding } from "../src/providers/cloudflare/client";
 
 const sha = "d".repeat(40);
@@ -247,6 +247,59 @@ describe("Analytics Engine binding reconciliation", () => {
     const old = partial();
     old.bindings!.push({ name: invocation.binding, type: "kv_namespace" });
     expect(() => planStagedUpgrade(pack(), old, reconcile)).toThrow(invocation.binding);
+  });
+});
+
+describe("Workers AI and Durable Object bindings", () => {
+  const ai = { type: "ai" as const, name: "AI" };
+  const ledger = { type: "durable_object_namespace" as const, name: "AI_LEDGER_DO", class_name: "AiUsageLedger" };
+  function withAi(): PinnedArtifact {
+    const next = pack();
+    next.config.migrations.push({ tag: "v4", new_sqlite_classes: ["AiUsageLedger"] });
+    next.summary.migrationTags.push("v4");
+    next.config.platformBindings = releasePlatformBindings({
+      durableObjects: [{ name: "INGEST_DO", className: "IngestDurableObject" }, { name: ledger.name, className: ledger.class_name }],
+      ai: ["AI"]
+    });
+    return next;
+  }
+  it("adds what an older installation lacks, with the class migration", () => {
+    const old = { ...active(), migration_tag: "v3" };
+    const proposal = planStagedUpgrade(withAi(), old, reviewed);
+    expect(proposal.upload.bindings).toContainEqual(ai);
+    expect(proposal.upload.bindings).toContainEqual(ledger);
+    expect(proposal.upload.bindings!.filter(b => b.name === "INGEST_DO")).toEqual([{ type: "inherit", name: "INGEST_DO", version_id: activeId }]);
+    expect(proposal.upload.migrations).toEqual({ old_tag: "v3", new_tag: "v4", steps: [{ new_sqlite_classes: ["AiUsageLedger"] }] });
+    const candidate: WorkerVersion = {
+      id: stagedId, annotations: { "workers/tag": sha },
+      bindings: [...old.bindings!, { type: "plain_text", name: "INSIGHTFLARE_DEPLOYMENT_SHA", text: sha }, ledger]
+    };
+    expect(() => verifyUploadedCandidate(candidate, proposal)).toThrow("binding AI");
+    candidate.bindings!.push(ai);
+    expect(() => verifyUploadedCandidate(candidate, proposal)).not.toThrow();
+  });
+  it("inherits them once they are there", () => {
+    const old = { ...active(), migration_tag: "v4" };
+    old.bindings!.push(ai, ledger);
+    const proposal = planStagedUpgrade(withAi(), old, reviewed);
+    expect(proposal.upload.migrations).toBeUndefined();
+    for (const name of ["AI", "AI_LEDGER_DO"]) {
+      expect(proposal.upload.bindings!.filter(b => b.name === name)).toEqual([{ type: "inherit", name, version_id: activeId }]);
+    }
+  });
+  it.each([
+    { name: "AI", type: "plain_text", text: "mine" },
+    { name: "AI_LEDGER_DO", type: "durable_object_namespace", class_name: "SomethingElse" }
+  ])("refuses to replace a user's $name binding", binding => {
+    const old = active();
+    old.bindings!.push(binding);
+    expect(() => planStagedUpgrade(withAi(), old, reviewed)).toThrow("Conflicting Worker binding " + binding.name);
+  });
+  it("accepts releases without Workers AI and rejects malformed declarations", () => {
+    expect(releasePlatformBindings({})).toEqual([]);
+    for (const bad of [{ ai: "AI" }, { ai: [1] }, { ai: ["AI", "AI"] }, { durableObjects: [{ name: "X" }] }, { durableObjects: [null] }]) {
+      expect(() => releasePlatformBindings(bad)).toThrow("binding manifest");
+    }
   });
 });
 

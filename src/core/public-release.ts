@@ -1,5 +1,5 @@
 import { DeployError } from "../types";
-import { hashArtifactContents, type PinnedArtifact } from "./stage-artifact";
+import { hashArtifactContents, releasePlatformBindings, type PinnedArtifact } from "./stage-artifact";
 import { validateSha, UPSTREAM } from "./source";
 
 const GITHUB_API = "https://api.github.com/repos/" + UPSTREAM;
@@ -390,7 +390,8 @@ export async function downloadVerifiedPublicRelease(
       compatibilityFlags: external.config.compatibilityFlags,
       migrations: external.config.doMigrations,
       observedBuildVariables: Object.keys(external.config.vars ?? {}),
-      cronTriggers: external.config.crons ?? []
+      cronTriggers: external.config.crons ?? [],
+      platformBindings: releasePlatformBindings(external.config.bindings)
     },
     modules, assets,
     summary: {

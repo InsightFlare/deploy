@@ -28,10 +28,10 @@ The generated root secret is sent once to Cloudflare and never stored. The admin
 
 1. `verify` — stops early if the installation already runs the pinned commit.
 2. `migrate` — apply pending D1 migrations while the current version keeps serving.
-3. `stage` — upload an *inactive* Worker version that inherits every existing binding and secret by version reference. If the installation was set up without Analytics Engine and the account has enabled it since, the new version adds the Analytics Engine bindings.
+3. `stage` — upload an *inactive* Worker version that inherits every existing binding and secret by version reference. If the installation was set up without Analytics Engine and the account has enabled it since, the new version adds the Analytics Engine bindings. Workers AI and Durable Object bindings the release declares and the installation lacks are added too; a binding of the same name but another kind blocks the update.
 4. `activate` — after rechecking the ledger, the active version and the staged bindings, switch 100% of traffic.
 5. `analytics` — create the read token when Analytics Engine was just enabled.
-6. `health` — if the new version never becomes healthy, the previous version is redeployed automatically. D1 migrations are forward-only, as with manual deployments.
+6. `health` — if the new version never becomes healthy, the previous version is redeployed automatically. Cloudflare refuses this when the update changed a Durable Object class; the new version then stays live and the run reports it. D1 migrations are forward-only, as with manual deployments.
 
 ## API
 

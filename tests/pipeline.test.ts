@@ -384,6 +384,15 @@ describe("one-click update", () => {
     expect(account.client.d1SeedInstance).not.toHaveBeenCalled();
     expect(account.client.createWorkerDeployment).toHaveBeenCalledWith(accountId, "insightflare", "023e105f-2a42-4f8b-a1c1-73f6a2a30c0f", expect.any(String));
     expect(() => retryRun(done, 5)).toThrow();
+
+    // Cloudflare refuses to go back past a Durable Object class change.
+    account.client.createWorkerDeployment.mockRejectedValueOnce(new DeployError("UPSTREAM_UNAVAILABLE", "refused", 502));
+    const stuck = await runToEnd(run, deps(account.client, artifact, false));
+    expect(stuck.phase).toBe("failed");
+    expect(stuck.failure).toMatchObject({ step: "health", code: "UNAVAILABLE" });
+    expect(stuck.failure?.message).toContain("still live");
+    expect(stuck.state.rolledBack).toBeUndefined();
+    expect((await runToEnd(retryRun(stuck, 5), deps(account.client, artifact))).phase).toBe("succeeded");
   });
 });
 
@@ -461,6 +470,18 @@ describe("fresh install plan", () => {
       "INSIGHTFLARE_AE_ACCOUNT_ID", "INSIGHTFLARE_DEPLOYMENT_SHA", "MAIN_SECRET", "BOOTSTRAP_ADMIN_PASSWORD"
     ]);
     expect(plan.bindings.some(b => b.type === "inherit")).toBe(false);
+  });
+
+  it("binds Workers AI when the release declares it", async () => {
+    const artifact = await release(1);
+    (artifact.manifest.config.bindings as { ai?: unknown }).ai = ["AI"];
+    const input = {
+      accountId, databaseId: "8a6f8ac3-8972-4f25-80d1-40ce170a1da9", kvNamespaceId: "c".repeat(32),
+      analyticsEngine: false, mainSecret: "s".repeat(43), adminPassword: "Admin-Password-123"
+    };
+    expect(planFreshInstall(artifact, input).bindings).toContainEqual({ type: "ai", name: "AI" });
+    (artifact.manifest.config.bindings as { ai?: unknown }).ai = ["ASSETS"];
+    expect(() => planFreshInstall(artifact, input)).toThrow("duplicate or reserved bindings");
   });
 
   it("refuses manifests with unexpected bindings", async () => {

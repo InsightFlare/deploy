@@ -1,6 +1,7 @@
 import { DeployError } from "../types";
 import { planDurableObjectMigrations } from "./do-migrations";
 import type { ReleaseArtifact } from "./public-release";
+import { releasePlatformBindings, type PlatformBinding } from "./stage-artifact";
 import { validateFreshWorkerArtifact, validateWorkerSchedules, type WorkerMigrations } from "../providers/cloudflare/client";
 import { validAdminPassword } from "../lib/admin-password";
 
@@ -14,7 +15,8 @@ export const INSTALL_NAMES = {
 const NAME = /^[A-Z_][A-Z0-9_]{0,127}$/;
 
 interface ManifestBindings {
-  durableObjects: Array<{ name: string; className: string }>;
+  /** Durable Objects and Workers AI. */
+  platform: PlatformBinding[];
   d1: string[];
   kv: string[];
   analyticsEngine: Array<{ binding: string; dataset: string }>;
@@ -22,20 +24,19 @@ interface ManifestBindings {
 
 function manifestBindings(release: ReleaseArtifact): ManifestBindings {
   const raw = release.manifest.config.bindings as Partial<ManifestBindings> | undefined;
-  const durableObjects = Array.isArray(raw?.durableObjects) ? raw!.durableObjects : [];
+  const platform = releasePlatformBindings(release.manifest.config.bindings);
   const d1 = Array.isArray(raw?.d1) ? raw!.d1 : [];
   const kv = Array.isArray(raw?.kv) ? raw!.kv : [];
   const analyticsEngine = Array.isArray(raw?.analyticsEngine) ? raw!.analyticsEngine : [];
   const valid =
-    durableObjects.every(item => NAME.test(item?.name ?? "") && /^[A-Za-z][A-Za-z0-9]{0,127}$/.test(item?.className ?? "")) &&
     analyticsEngine.every(item => NAME.test(item?.binding ?? "") && /^[a-z0-9_]{1,64}$/.test(item?.dataset ?? "")) &&
     JSON.stringify(d1) === JSON.stringify(["DB"]) &&
     JSON.stringify(kv) === JSON.stringify(["SITE_SETTINGS_KV"]) &&
-    durableObjects.some(item => item.name === "INGEST_DO" && item.className === "IngestDurableObject");
+    platform.some(item => item.type === "durable_object_namespace" && item.name === "INGEST_DO" && item.class_name === "IngestDurableObject");
   if (!valid) {
     throw new DeployError("INVALID_SOURCE", "The release manifest declares bindings this installer does not recognise.", 409, undefined, "MANIFEST_BINDINGS");
   }
-  return { durableObjects, d1, kv, analyticsEngine };
+  return { platform, d1, kv, analyticsEngine };
 }
 
 export interface FreshInstallInput {
@@ -76,7 +77,7 @@ export function planFreshInstall(release: ReleaseArtifact, input: FreshInstallIn
   const bindings: Array<Record<string, unknown>> = [
     { type: "d1", name: "DB", id: input.databaseId },
     { type: "kv_namespace", name: "SITE_SETTINGS_KV", namespace_id: input.kvNamespaceId },
-    ...declared.durableObjects.map(item => ({ type: "durable_object_namespace", name: item.name, class_name: item.className })),
+    ...declared.platform.map(item => ({ ...item })),
     { type: "assets", name: "ASSETS" },
     ...(input.analyticsEngine
       ? declared.analyticsEngine.map(item => ({ type: "analytics_engine", name: item.binding, dataset: item.dataset }))
@@ -116,7 +117,7 @@ export function validateFreshInstallRelease(release: ReleaseArtifact, password: 
   }
   const names = ["DB", "SITE_SETTINGS_KV", "ASSETS", "INSIGHTFLARE_AE_ACCOUNT_ID",
     "INSIGHTFLARE_ANALYTICS_ENGINE_DISABLED", "INSIGHTFLARE_DEPLOYMENT_SHA", "MAIN_SECRET", "BOOTSTRAP_ADMIN_PASSWORD",
-    ...declared.durableObjects.map(item => item.name), ...declared.analyticsEngine.map(item => item.binding),
+    ...declared.platform.map(item => item.name), ...declared.analyticsEngine.map(item => item.binding),
     ...vars.map(([name]) => name)];
   if (new Set(names).size !== names.length) {
     throw new DeployError("INVALID_SOURCE", "The release has duplicate or reserved bindings.", 409, undefined, "MANIFEST_BINDINGS");

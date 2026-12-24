@@ -618,12 +618,18 @@ class StepContext {
       // A brand-new workers.dev hostname can take a while to propagate.
       return { status: "warning", note: { code: "HEALTH_TIMEOUT", params: { url } }, state: { healthAttempts: attempts } };
     }
+    this.state.healthAttempts = attempts;
     if (this.state.previousVersionId) {
-      await this.client.createWorkerDeployment(this.account, INSTALL_NAMES.worker, this.state.previousVersionId,
-        "InsightFlare Deploy | rollback, " + this.run.sourceSha.slice(0, 8) + " failed health check");
+      try {
+        await this.client.createWorkerDeployment(this.account, INSTALL_NAMES.worker, this.state.previousVersionId,
+          "InsightFlare Deploy | rollback, " + this.run.sourceSha.slice(0, 8) + " failed health check");
+      } catch (error) {
+        // Cloudflare refuses to go back past a Durable Object class change.
+        throw new DeployError("UNAVAILABLE", "The new version did not pass its health check, and the previous version could not be restored; the new version is still live. " +
+          (error instanceof Error ? error.message : ""), 409);
+      }
       this.state.rolledBack = true;
     }
-    this.state.healthAttempts = attempts;
     throw new DeployError("UNAVAILABLE", "The new version did not pass its health check and the previous version was restored.", 409);
   }
 }

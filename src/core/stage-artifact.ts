@@ -31,6 +31,8 @@ export interface PinnedArtifact {
     migrations: TaggedDurableObjectMigration[];
     observedBuildVariables: string[];
     cronTriggers: string[];
+    /** Workers AI and Durable Object bindings the release needs; an upgrade adds missing ones. */
+    platformBindings?: PlatformBinding[];
     observability?: Record<string, unknown>;
   };
   modules: Array<{ name: string; contentType: string; content: Uint8Array }>;
@@ -60,6 +62,45 @@ export interface ReviewedStaging {
 
 const AE_DISABLED_FLAG = "INSIGHTFLARE_ANALYTICS_ENGINE_DISABLED";
 export type AnalyticsDataset = { binding: string; dataset: string };
+/** Bindings that need no resource of their own, so an upgrade can add them. */
+export type PlatformBinding =
+  | { type: "ai"; name: string }
+  | { type: "durable_object_namespace"; name: string; class_name: string };
+
+/** Releases older than Workers AI support do not declare `ai`. */
+export function releasePlatformBindings(declared: Record<string, unknown> | undefined): PlatformBinding[] {
+  const { durableObjects = [], ai = [] } = declared ?? {};
+  if (!Array.isArray(durableObjects) || !Array.isArray(ai)) {
+    throw new DeployError("INVALID_SOURCE", "Invalid Worker binding manifest.", 409, undefined, "MANIFEST_BINDINGS");
+  }
+  const bindings: PlatformBinding[] = [
+    ...durableObjects.map(item => ({ type: "durable_object_namespace" as const, name: item?.name, class_name: item?.className })),
+    ...ai.map(name => ({ type: "ai" as const, name }))
+  ];
+  if (new Set(bindings.map(item => item.name)).size !== bindings.length || bindings.some(item =>
+    typeof item.name !== "string" || !/^[A-Z_][A-Z0-9_]{0,127}$/.test(item.name) ||
+    (item.type === "durable_object_namespace" &&
+      (typeof item.class_name !== "string" || !/^[A-Za-z][A-Za-z0-9]{0,127}$/.test(item.class_name))))) {
+    throw new DeployError("INVALID_SOURCE", "Invalid or duplicate Worker binding manifest.", 409, undefined, "MANIFEST_BINDINGS");
+  }
+  return bindings;
+}
+
+function matchesPlatformBinding(existing: WorkerBinding, wanted: PlatformBinding): boolean {
+  return existing.type === wanted.type &&
+    (wanted.type !== "durable_object_namespace" || existing.class_name === wanted.class_name);
+}
+
+/** Never silently replace a binding the user created under the same name. */
+function missingPlatformBindings(bindings: WorkerBinding[], wanted: PlatformBinding[]): PlatformBinding[] {
+  return wanted.filter(item => {
+    const existing = bindings.find(binding => binding.name === item.name);
+    if (existing && !matchesPlatformBinding(existing, item)) {
+      throw new DeployError("UNAVAILABLE", "Conflicting Worker binding " + item.name + "; review the Worker binding manually.", 409);
+    }
+    return !existing;
+  });
+}
 
 export function releaseAnalyticsDatasets(release: ReleaseArtifact): AnalyticsDataset[] {
   const raw = (release.manifest.config.bindings as { analyticsEngine?: unknown }).analyticsEngine;
@@ -105,6 +146,7 @@ export interface StagingProposal {
   readonly assets: WorkerAssetFile[];
   readonly requiredExistingBindings: Array<Pick<WorkerBinding, "name" | "type" | "database_id" | "namespace_id" | "class_name" | "dataset">>;
   readonly requiredAnalyticsBindings: AnalyticsDataset[];
+  readonly requiredPlatformBindings: PlatformBinding[];
   readonly analyticsEngineEnabled: boolean;
   readonly expectedMigrationTag: string;
   readonly requiresProductionMigration: boolean;
@@ -214,7 +256,11 @@ export function planStagedUpgrade(
     // Keep the flag (and its type) so binding continuity still holds; "0" means enabled.
     ...(switchingOn ? [{ name: AE_DISABLED_FLAG, binding: { type: "plain_text", name: AE_DISABLED_FLAG, text: "0" } }] : [])
   ]);
-  const added: Array<Record<string, unknown>> = listsAssets ? [] : [{ ...ASSETS_BINDING }];
+  const platformBindings = pack.config.platformBindings ?? [];
+  const added: Array<Record<string, unknown>> = [
+    ...(listsAssets ? [] : [{ ...ASSETS_BINDING }]),
+    ...missingPlatformBindings(oldBindings, platformBindings).map(item => ({ ...item }))
+  ];
   if (enableAe) {
     for (const item of missingAnalyticsBindings(oldBindings, enableAe.datasets)) {
       added.push({ type: "analytics_engine", name: item.binding, dataset: item.dataset });
@@ -251,6 +297,7 @@ export function planStagedUpgrade(
     },
     requiredExistingBindings,
     requiredAnalyticsBindings: enableAe?.datasets ?? [],
+    requiredPlatformBindings: platformBindings,
     analyticsEngineEnabled: Boolean(enableAe),
     expectedMigrationTag: migrations?.new_tag ?? activeVersion.migration_tag,
     requiresProductionMigration: false,
@@ -294,6 +341,10 @@ export function verifyUploadedCandidate(candidate: WorkerVersion, proposal: Stag
   for (const item of proposal.requiredAnalyticsBindings) {
     const binding = byName.get(item.binding);
     if (binding?.type !== "analytics_engine" || binding.dataset !== item.dataset) refuse("missing or incorrect Analytics Engine binding " + item.binding);
+  }
+  for (const item of proposal.requiredPlatformBindings) {
+    const binding = byName.get(item.name);
+    if (!binding || !matchesPlatformBinding(binding, item)) refuse("missing or incorrect binding " + item.name);
   }
   for (const original of proposal.requiredExistingBindings) {
     const staged = byName.get(original.name);
