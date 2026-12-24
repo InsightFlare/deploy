@@ -27,11 +27,12 @@ The generated root secret is sent once to Cloudflare and never stored. The admin
 **Update** (managed installation, or a legacy one the user explicitly agrees to adopt):
 
 1. `verify` — stops early if the installation already runs the pinned commit.
-2. `migrate` — apply pending D1 migrations while the current version keeps serving.
-3. `stage` — upload an *inactive* Worker version that inherits every existing binding and secret by version reference. If the installation was set up without Analytics Engine and the account has enabled it since, the new version adds the Analytics Engine bindings. A Workers AI binding the release declares and the installation lacks is added too; a binding of the same name but another kind blocks the update. A release that binds a *new* Durable Object class is refused in the review: Cloudflare (`100123`) only accepts such a binding after a separate version with the class migration is live.
-4. `activate` — after rechecking the ledger, the active version and the staged bindings, switch 100% of traffic.
-5. `analytics` — create the read token when Analytics Engine was just enabled.
-6. `health` — if the new version never becomes healthy, the previous version is redeployed automatically. Cloudflare refuses this when the update changed a Durable Object class; the new version then stays live and the run reports it. D1 migrations are forward-only, as with manual deployments.
+2. `prepare` — only for a release that binds a *new* Durable Object class. Cloudflare accepts such a binding only once the class migration is live (`100123`), and never goes back past that migration (`10210`). So the live code is deployed again, unchanged apart from empty new classes, and becomes the version a failed update returns to. Its assets come from the latest upload. When that is the rejected version of an earlier failed update, there is no usable bridge: the new version then goes live in one upload after the D1 migrations, the run warns that it cannot go back, and `activate` has nothing left to do. A newer version uploaded by anything else stops the update.
+3. `migrate` — apply pending D1 migrations while the current version keeps serving.
+4. `stage` — upload an *inactive* Worker version that inherits every existing binding and secret by version reference. If the installation was set up without Analytics Engine and the account has enabled it since, the new version adds the Analytics Engine bindings. A Workers AI binding the release declares and the installation lacks is added too; a binding of the same name but another kind blocks the update.
+5. `activate` — after rechecking the ledger, the active version and the staged bindings, switch 100% of traffic.
+6. `analytics` — create the read token when Analytics Engine was just enabled.
+7. `health` — if the new version never becomes healthy, the previous version is redeployed automatically. If Cloudflare refuses, the new version stays live and the run reports it. D1 migrations are forward-only, as with manual deployments.
 
 ## API
 

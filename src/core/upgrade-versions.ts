@@ -4,6 +4,7 @@ import type { ReleaseArtifact } from "./public-release";
 import { activeVersionId, assertCanPromote } from "./version-safety";
 import { hashArtifactContents, planStagedUpgrade, verifyUploadedCandidate, analyticsEngineSwitchedOff, releaseAnalyticsDatasets } from "./stage-artifact";
 import type { StagingClient, StagingProposal, ReviewedStaging } from "./stage-artifact";
+import type { ClassBridge } from "./class-bridge";
 import { planD1Migrations } from "./d1-migrations";
 import type { D1MigrationSnapshot } from "./d1-migrations";
 import type { WorkerDeployment, WorkerVersion } from "../providers/cloudflare/client";
@@ -31,6 +32,7 @@ export interface VersionUpgradePreview {
   activeMigrationTag: string;
   targetMigrationTag: string;
   requiresDoMigration: boolean;
+  classBridge: ClassBridge | null;
   databaseId: string;
   existingBindingsPreserved: number;
   stageAvailable: true;
@@ -131,7 +133,8 @@ async function proposalFor(
   accountId: string,
   observed: Deployment,
   release: ReleaseArtifact,
-  expectedActiveVersionId?: string
+  expectedActiveVersionId?: string,
+  classBridgePending = false
 ): Promise<{ current: string; proposal: StagingProposal; active: WorkerVersion }> {
   requireExisting(observed);
   await client.requireAccount(accountId);
@@ -147,6 +150,7 @@ async function proposalFor(
     // Reading the plan is not consent to adopt; the stage/activate routes
     // check the user's explicit legacy-adoption approval separately.
     legacyAdoptionReviewed: true,
+    classBridgePending,
     enableAnalyticsEngine: { accountId, datasets: releaseAnalyticsDatasets(release) }
   };
   const proposal = planStagedUpgrade(release.artifact, active, review);
@@ -159,7 +163,7 @@ async function proposalFor(
 export async function previewVersionUpgrade(
   client: StagingClient, accountId: string, observed: Deployment, release: ReleaseArtifact
 ): Promise<VersionUpgradePreview> {
-  const { current, proposal, active } = await proposalFor(client, accountId, observed, release);
+  const { current, proposal, active } = await proposalFor(client, accountId, observed, release, undefined, true);
   const db = active.bindings?.find(binding => binding.name === "DB" && binding.type === "d1");
   if (!db?.database_id || !UUID.test(db.database_id)) {
     refuse("the active Worker has no verifiable D1 database UUID");
@@ -174,6 +178,7 @@ export async function previewVersionUpgrade(
     activeMigrationTag: active.migration_tag!,
     targetMigrationTag: proposal.expectedMigrationTag,
     requiresDoMigration: Boolean(proposal.upload.migrations),
+    classBridge: proposal.classBridge,
     databaseId: db!.database_id!,
     existingBindingsPreserved: proposal.requiredExistingBindings.length,
     stageAvailable: true,

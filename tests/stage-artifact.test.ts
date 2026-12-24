@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { planStagedUpgrade, releasePlatformBindings, stageReviewedUpgrade, verifyUploadedCandidate, type PinnedArtifact, type ReviewedStaging } from "../src/core/stage-artifact";
+import { planStagedUpgrade, releasePlatformBindings, stageReviewedUpgrade, uploadUpgradeLive, verifyUploadedCandidate, type PinnedArtifact, type ReviewedStaging } from "../src/core/stage-artifact";
 import type { WorkerVersion, WorkerVersionUpload, WorkerBinding } from "../src/providers/cloudflare/client";
 
 const sha = "d".repeat(40);
@@ -263,12 +263,17 @@ describe("Workers AI and Durable Object bindings", () => {
     });
     return next;
   }
-  it("refuses a new class in the review, before anything is changed", () => {
-    expect(() => planStagedUpgrade(withAi(), { ...active(), migration_tag: "v3" }, reviewed)).toThrow("adds the Durable Object class AiUsageLedger");
+  it("plans a bridge for a new class in the review and refuses to upload without it", () => {
+    const old = { ...active(), migration_tag: "v3" };
+    expect(planStagedUpgrade(withAi(), old, { ...reviewed, classBridgePending: true }).classBridge).toEqual({
+      classes: ["AiUsageLedger"], migrations: { old_tag: "v3", new_tag: "v4", steps: [{ new_sqlite_classes: ["AiUsageLedger"] }] }
+    });
+    expect(() => planStagedUpgrade(withAi(), old, reviewed)).toThrow("not on the live Worker yet: AiUsageLedger");
   });
   it("adds what an older installation lacks", () => {
     const old = { ...active(), migration_tag: "v4" };
     const proposal = planStagedUpgrade(withAi(), old, reviewed);
+    expect(proposal.classBridge).toBeNull();
     expect(proposal.upload.bindings).toContainEqual(ai);
     expect(proposal.upload.bindings).toContainEqual(ledger);
     expect(proposal.upload.bindings!.filter(b => b.name === "INGEST_DO")).toEqual([{ type: "inherit", name: "INGEST_DO", version_id: activeId }]);
@@ -296,6 +301,37 @@ describe("Workers AI and Durable Object bindings", () => {
     const old = active();
     old.bindings!.push(binding);
     expect(() => planStagedUpgrade(withAi(), old, reviewed)).toThrow("Conflicting Worker binding " + binding.name);
+  });
+  describe("without a bridge", () => {
+    const old = () => ({ ...active(), migration_tag: "v3" });
+    function client(options: { drift?: boolean; ignored?: boolean } = {}) {
+      let live = activeId;
+      return {
+        requireAccount: vi.fn(async () => ({})),
+        workerDeployments: vi.fn(async () => [{ id: "d", versions: [{ version_id: live, percentage: 100 }] }]),
+        workerVersionDetails: vi.fn(async (_a: string, _s: string, version: string): Promise<WorkerVersion> => version === activeId ? old() : {
+          id: stagedId, migration_tag: "v4", annotations: { "workers/tag": sha },
+          bindings: [...old().bindings!, ai, ledger, { type: "plain_text", name: "INSIGHTFLARE_DEPLOYMENT_SHA", text: sha }]
+        }),
+        uploadWorkerAssets: vi.fn(async () => { if (options.drift) live = stagedId; return "jwt"; }),
+        uploadWorkerVersion: vi.fn(),
+        uploadWorkerLive: vi.fn(async (_a: string, _s: string, _input: WorkerVersionUpload) => { if (!options.ignored) live = stagedId; })
+      };
+    }
+    it("uploads class, migration and binding at once and verifies the live version", async () => {
+      const c = client();
+      expect(await uploadUpgradeLive(c, accountId, "insightflare", withAi(), reviewed)).toBe(stagedId);
+      const input = c.uploadWorkerLive.mock.calls[0]![2];
+      expect(input.migrations?.new_tag).toBe("v4");
+      expect(input.bindings).toContainEqual(ledger);
+      expect(input.assets?.jwt).toBe("jwt");
+    });
+    it("stops when the live version changed, and when nothing went live", async () => {
+      const drifted = client({ drift: true });
+      await expect(uploadUpgradeLive(drifted, accountId, "insightflare", withAi(), reviewed)).rejects.toThrow("changed since the review");
+      expect(drifted.uploadWorkerLive).not.toHaveBeenCalled();
+      await expect(uploadUpgradeLive(client({ ignored: true }), accountId, "insightflare", withAi(), reviewed)).rejects.toThrow("did not confirm");
+    });
   });
   it("accepts releases without Workers AI and rejects malformed declarations", () => {
     expect(releasePlatformBindings({})).toEqual([]);

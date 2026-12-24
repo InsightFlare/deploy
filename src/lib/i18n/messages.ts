@@ -127,6 +127,7 @@ export interface AppMessages {
     "runStep_verify": string;
     "runStep_database": string;
     "runStep_kv": string;
+    "runStep_prepare": string;
     "runStep_migrate": string;
     "runStep_worker": string;
     "runStep_schedules": string;
@@ -156,6 +157,7 @@ export interface AppMessages {
     "note_WAITING": string;
     "note_HEALTH_TIMEOUT": string;
     "note_ALREADY_CURRENT": string;
+    "note_NO_ROLLBACK": string;
     "note_ROLLED_BACK": string;
     "runFailedTitle": string;
     "runFailedDesc": string;
@@ -355,6 +357,7 @@ const enMessages: AppMessages = {
     "runStep_verify": "Verify the official build and the account",
     "runStep_database": "Prepare the D1 database",
     "runStep_kv": "Prepare the KV namespace",
+    "runStep_prepare": "Prepare new Durable Object classes",
     "runStep_migrate": "Apply database migrations",
     "runStep_worker": "Upload the Worker",
     "runStep_schedules": "Set up scheduled tasks",
@@ -384,6 +387,7 @@ const enMessages: AppMessages = {
     "note_WAITING": "Waiting for the address to come online ({attempt}/{total})",
     "note_HEALTH_TIMEOUT": "Not responding yet; a new address can take a few minutes",
     "note_ALREADY_CURRENT": "Already up to date",
+    "note_NO_ROLLBACK": "An earlier update was rolled back, so this update cannot return to the previous version if it fails",
     "note_ROLLED_BACK": "Health check failed; the previous version was restored",
     "runFailedTitle": "The deployment stopped",
     "runFailedDesc": "Everything finished so far is kept. Fix the problem if needed, then retry from this step.",
@@ -583,6 +587,7 @@ const zhMessages: AppMessages = {
     "runStep_verify": "校验官方构建和账号",
     "runStep_database": "准备 D1 数据库",
     "runStep_kv": "准备 KV 命名空间",
+    "runStep_prepare": "准备新的 Durable Object 类",
     "runStep_migrate": "执行数据库迁移",
     "runStep_worker": "上传 Worker",
     "runStep_schedules": "设置定时任务",
@@ -612,6 +617,7 @@ const zhMessages: AppMessages = {
     "note_WAITING": "等待地址生效（{attempt}/{total}）",
     "note_HEALTH_TIMEOUT": "暂时还没有响应，新地址可能需要几分钟才生效",
     "note_ALREADY_CURRENT": "已经是最新",
+    "note_NO_ROLLBACK": "上一次更新曾被回滚，因此这次更新如果失败，无法自动恢复到之前的版本",
     "note_ROLLED_BACK": "健康检查失败，已恢复到之前的版本",
     "runFailedTitle": "部署已停止",
     "runFailedDesc": "已完成的部分都会保留。必要时先处理问题，然后从这一步重试。",
@@ -811,6 +817,7 @@ const zh_twMessages: AppMessages = {
     "runStep_verify": "驗證官方建置和帳號",
     "runStep_database": "準備 D1 資料庫",
     "runStep_kv": "準備 KV 命名空間",
+    "runStep_prepare": "準備新的 Durable Object 類別",
     "runStep_migrate": "執行資料庫遷移",
     "runStep_worker": "上傳 Worker",
     "runStep_schedules": "設定排程任務",
@@ -840,6 +847,7 @@ const zh_twMessages: AppMessages = {
     "note_WAITING": "等待網址生效（{attempt}/{total}）",
     "note_HEALTH_TIMEOUT": "暫時還沒有回應，新網址可能需要幾分鐘才生效",
     "note_ALREADY_CURRENT": "已經是最新",
+    "note_NO_ROLLBACK": "上一次更新曾被復原，因此這次更新如果失敗，無法自動恢復到之前的版本",
     "note_ROLLED_BACK": "健康檢查失敗，已恢復到之前的版本",
     "runFailedTitle": "部署已停止",
     "runFailedDesc": "已完成的部分都會保留。必要時先處理問題，然後從這一步重試。",
@@ -1039,6 +1047,7 @@ const jaMessages: AppMessages = {
     "runStep_verify": "公式ビルドとアカウントを検証",
     "runStep_database": "D1 データベースを準備",
     "runStep_kv": "KV 名前空間を準備",
+    "runStep_prepare": "新しい Durable Object クラスを準備",
     "runStep_migrate": "データベースマイグレーションを適用",
     "runStep_worker": "Worker をアップロード",
     "runStep_schedules": "スケジュールタスクを設定",
@@ -1068,6 +1077,7 @@ const jaMessages: AppMessages = {
     "note_WAITING": "アドレスの公開を待機中（{attempt}/{total}）",
     "note_HEALTH_TIMEOUT": "まだ応答がありません。新しいアドレスは数分かかることがあります",
     "note_ALREADY_CURRENT": "最新です",
+    "note_NO_ROLLBACK": "以前の更新がロールバックされているため、今回の更新が失敗しても以前のバージョンには自動で戻せません",
     "note_ROLLED_BACK": "ヘルスチェックに失敗したため、以前のバージョンに戻しました",
     "runFailedTitle": "デプロイが停止しました",
     "runFailedDesc": "ここまで完了した内容は保持されます。必要に応じて問題を解決し、この手順から再試行してください。",

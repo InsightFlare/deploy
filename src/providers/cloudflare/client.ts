@@ -46,6 +46,13 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(chunks.join(""));
 }
 
+function base64ToBytes(value: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
 async function assetHash(base64: string, extension: string): Promise<string> {
   const input = new TextEncoder().encode(base64 + extension);
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", input));
@@ -230,6 +237,15 @@ export interface WorkerVersionUpload {
   observability?: Record<string, unknown>;
   limits?: Record<string, number>;
   usageModel?: "standard" | "bundled" | "unbound";
+}
+
+/** The live code plus empty new classes; see core/class-bridge.ts. */
+export interface ClassBridgeUpload {
+  versionId: string;
+  mainModule: string;
+  wrapper: (liveMainModule: string) => string;
+  migrations: WorkerMigrations;
+  message: string;
 }
 
 type CfPayload<T> = { success?: boolean; result?: T; errors?: { code?: number; message?: string }[] };
@@ -862,6 +878,87 @@ export class CloudflareClient {
       throw new DeployError("UPSTREAM_UNAVAILABLE", "Cloudflare did not return a valid staged Worker version.", 502);
     }
     return result;
+  }
+
+  /**
+   * Redeploys the live code with one more module that adds empty classes. The
+   * versions API cannot carry assets over, so this is a classic upload: it goes
+   * live at once and copies assets and bindings from the *latest upload*, which
+   * the caller must have checked to be the live version.
+   */
+  async uploadClassBridge(accountId: string, scriptName: string, input: ClassBridgeUpload): Promise<void> {
+    assertWorkerTarget(accountId, scriptName);
+    const worker = await this.workerInfo(accountId, scriptName);
+    if (!isUuid(input.versionId)) throw new DeployError("INVALID_SOURCE", "Invalid Worker version identifier.");
+    const script = `/accounts/${accountId}/workers/scripts/${encodeURIComponent(scriptName)}`;
+    const settings = await this.workerSettings(script);
+    const live = await this.request<WorkerVersion & { modules?: Array<{ name: string; content_type: string; content_base64: string }> }>(
+      `/accounts/${accountId}/workers/workers/${worker.id}/versions/${input.versionId}?include=modules`, { method: "GET" }, 120000);
+    const modules = live?.modules;
+    if (live?.id !== input.versionId || !live.main_module || !live.compatibility_date || !Array.isArray(live.bindings) ||
+        !Array.isArray(modules) || !modules.some(module => module?.name === live.main_module) ||
+        modules.some(module => !module || !safeModuleName(module.name) || module.name === input.mainModule ||
+          !MODULE_CONTENT_TYPES.has(module.content_type) || typeof module.content_base64 !== "string")) {
+      throw new DeployError("UPSTREAM_UNAVAILABLE", "Cloudflare did not return the complete code of the live Worker version.", 502);
+    }
+    const form = new FormData();
+    form.append("metadata", new Blob([JSON.stringify({
+      ...settings,
+      main_module: input.mainModule,
+      compatibility_date: live.compatibility_date,
+      compatibility_flags: live.compatibility_flags ?? [],
+      bindings: [
+        ...live.bindings.filter(binding => binding.type !== "assets").map(({ name }) => ({ type: "inherit", name })),
+        { type: "assets", name: "ASSETS" }
+      ],
+      migrations: input.migrations,
+      keep_assets: true,
+      annotations: { "workers/message": input.message.slice(0, 100) }
+    })], { type: "application/json" }));
+    form.append(input.mainModule, new Blob([input.wrapper(live.main_module)], { type: "application/javascript+module" }), input.mainModule);
+    for (const module of modules) {
+      form.append(module.name, new Blob([base64ToBytes(module.content_base64)], { type: module.content_type }), module.name);
+      // About 20 MB of code: do not hold it twice.
+      module.content_base64 = "";
+    }
+    await this.request<unknown>(script, { method: "PUT", body: form }, 300000);
+  }
+
+  /** Settings that a classic upload resets when it does not repeat them. */
+  private async workerSettings(script: string): Promise<Record<string, unknown>> {
+    const settings = await this.get<Record<string, unknown>>(script + "/settings");
+    return Object.fromEntries(["observability", "limits", "logpush", "placement", "tail_consumers", "tags", "usage_model"]
+      .filter(key => settings[key] !== undefined && settings[key] !== null).map(key => [key, settings[key]]));
+  }
+
+  /**
+   * Uploads a reviewed version as `wrangler deploy` does: live at once, and able
+   * to add a Durable Object class together with its binding. Inherited bindings
+   * come from the latest upload; this API knows no other source.
+   */
+  async uploadWorkerLive(accountId: string, scriptName: string, input: WorkerVersionUpload): Promise<void> {
+    assertWorkerTarget(accountId, scriptName);
+    const script = `/accounts/${accountId}/workers/scripts/${encodeURIComponent(scriptName)}`;
+    const sha = input.annotations["workers/commit_sha"];
+    const form = new FormData();
+    form.append("metadata", new Blob([JSON.stringify({
+      ...await this.workerSettings(script),
+      ...(input.observability ? { observability: input.observability } : {}),
+      main_module: input.mainModule,
+      compatibility_date: input.compatibilityDate,
+      compatibility_flags: input.compatibilityFlags,
+      bindings: (input.bindings ?? []).map(binding => binding.type === "inherit" ? { type: "inherit", name: binding.name } : binding),
+      ...(input.migrations ? { migrations: input.migrations } : {}),
+      ...(input.assets ? { assets: input.assets } : {}),
+      annotations: { "workers/tag": sha, "workers/message": "InsightFlare Deploy | " + sha }
+    })], { type: "application/json" }));
+    for (const module of input.modules) {
+      if (!safeModuleName(module.name) || form.has(module.name) || !MODULE_CONTENT_TYPES.has(module.contentType)) {
+        throw new DeployError("INVALID_SOURCE", "The Worker version contains an invalid or duplicate module.");
+      }
+      form.append(module.name, new Blob([await toBytes(module.content) as Uint8Array<ArrayBuffer>], { type: module.contentType }), module.name);
+    }
+    await this.request<unknown>(script, { method: "PUT", body: form }, 300000);
   }
 
   /** Creates a 100% deployment for a specific already-uploaded version. */

@@ -6,7 +6,8 @@ import { planD1Migrations } from "./d1-migrations";
 import { applyManualD1Migrations } from "./d1-manual";
 import { INSTALL_NAMES, planFreshInstall, generateRootSecret, validateFreshInstallRelease } from "./install-plan";
 import { previewVersionUpgrade, activateStagedUpgrade, findVerifiedStagedCandidates } from "./upgrade-versions";
-import { stageReviewedUpgrade, analyticsEngineSwitchedOff, missingAnalyticsBindings, releaseAnalyticsDatasets } from "./stage-artifact";
+import { deployClassBridge, type ClassBridge } from "./class-bridge";
+import { stageReviewedUpgrade, uploadUpgradeLive, analyticsEngineSwitchedOff, missingAnalyticsBindings, releaseAnalyticsDatasets } from "./stage-artifact";
 import { executeUninstallStep, type UninstallPlan, type UninstallClient } from "./uninstall";
 import { activeVersionId } from "./version-safety";
 
@@ -19,7 +20,7 @@ import { activeVersionId } from "./version-safety";
 
 export type PipelineIntent = "install" | "update" | "uninstall";
 export type InstallStepId = "verify" | "database" | "kv" | "migrate" | "worker" | "schedules" | "subdomain" | "domain" | "analytics" | "health";
-export type UpdateStepId = "verify" | "migrate" | "stage" | "activate" | "domain" | "analytics" | "health";
+export type UpdateStepId = "verify" | "prepare" | "migrate" | "stage" | "activate" | "domain" | "analytics" | "health";
 
 /** A hostname of one of the account's zones to route to the Worker. */
 export interface CustomDomain { zoneId: string; zoneName: string; hostname: string }
@@ -53,6 +54,10 @@ export interface PipelineState {
   workerUrl?: string | null;
   previousSha?: string | null;
   previousVersionId?: string;
+  /** Durable Object classes to put on the live Worker before the update. */
+  classBridge?: ClassBridge;
+  /** No bridge is possible, so the new version goes live in one upload without a way back. */
+  liveUpload?: boolean;
   stagedVersionId?: string;
   activatedVersionId?: string;
   healthAttempts?: number;
@@ -88,7 +93,7 @@ export interface PipelineRun {
 }
 
 export const INSTALL_STEPS: InstallStepId[] = ["verify", "database", "kv", "migrate", "worker", "schedules", "subdomain", "domain", "analytics", "health"];
-export const UPDATE_STEPS: UpdateStepId[] = ["verify", "migrate", "stage", "activate", "domain", "analytics", "health"];
+export const UPDATE_STEPS: UpdateStepId[] = ["verify", "prepare", "migrate", "stage", "activate", "domain", "analytics", "health"];
 export const HEALTH_ATTEMPTS = 8;
 export const UNINSTALL_STEPS: UninstallStepId[] = ["removeWorker", "removeDomains", "removeDatabase", "removeKv", "verifyRemoval"];
 
@@ -97,7 +102,7 @@ export type PipelineClient = Pick<CloudflareClient,
   | "createD1Database" | "kvNamespaces" | "createKvNamespace" | "uploadWorkerAssets" | "uploadNewWorkerScript"
   | "putWorkerSchedules" | "workersSubdomain" | "enableWorkerSubdomain" | "putWorkerSecret"
   | "accountTokenPermissionGroups" | "createAccountToken" | "workerDomains" | "attachWorkerDomain" | "zones" | "workerInfo" | "workerDeployments"
-  | "workerVersionDetails" | "workerVersions" | "uploadWorkerVersion" | "createWorkerDeployment"> & Partial<UninstallClient>;
+  | "uploadClassBridge" | "uploadWorkerLive" | "workerVersionDetails" | "workerVersions" | "uploadWorkerVersion" | "createWorkerDeployment"> & Partial<UninstallClient>;
 
 export interface PipelineDeps {
   client: PipelineClient;
@@ -269,6 +274,7 @@ class StepContext {
     } else {
       switch (id) {
         case "verify": return this.verifyUpdate();
+        case "prepare": return this.prepare();
         case "migrate": return this.migrate();
         case "stage": return this.stage();
         case "activate": return this.activate();
@@ -479,14 +485,27 @@ class StepContext {
       status: "done",
       state: {
         previousSha: observed.deployedSha, previousVersionId: preview.expectedActiveVersionId,
-        databaseId: preview.databaseId, migrationsTotal: plan.pending.length, migrationsApplied: 0
+        databaseId: preview.databaseId, migrationsTotal: plan.pending.length, migrationsApplied: 0,
+        ...(preview.classBridge ? { classBridge: preview.classBridge } : {})
       }
     };
+  }
+
+  /** Runs before the D1 migrations and does not load the release: memory holds the live code instead. */
+  private async prepare(): Promise<StepResult> {
+    const bridge = this.state.classBridge;
+    if (!bridge) return { status: "skipped" };
+    const versionId = await deployClassBridge(this.client, this.account, INSTALL_NAMES.worker, bridge,
+      this.state.previousVersionId!, this.run.sourceSha);
+    if (!versionId) return { status: "warning", note: { code: "NO_ROLLBACK" }, state: { liveUpload: true } };
+    // A rollback now goes to the bridge, which is the previous code.
+    return { status: "done", state: { previousVersionId: versionId } };
   }
 
   private async stage(): Promise<StepResult> {
     if (this.state.stagedVersionId) return { status: "done" };
     const release = await this.loadRelease();
+    if (this.state.liveUpload) return this.stageLive(release);
     const observed = await discoverDeployment(this.client, this.account);
     // Only a retried attempt can have uploaded a version already; listing versions is slow
     // on Workers that Builds deploys on every push, so skip the scan the first time.
@@ -521,6 +540,28 @@ class StepContext {
       ...reviewed, enableAnalyticsEngine: { accountId: this.account, datasets }
     });
     return { status: "done", state: { stagedVersionId: staged.stagedVersionId } };
+  }
+
+  /** The `activate` step then finds this version live already. */
+  private async stageLive(release: ReleaseArtifact): Promise<StepResult> {
+    const bindings = await this.client.settings(this.account, INSTALL_NAMES.worker);
+    const off = analyticsEngineSwitchedOff(bindings);
+    const done = (stagedVersionId: string): StepResult => ({
+      status: "done", state: { stagedVersionId, previousVersionId: undefined, ...(off ? { analyticsEngine: "disabled" as const } : {}) }
+    });
+    const live = activeVersionId((await this.client.workerDeployments(this.account, INSTALL_NAMES.worker))[0] ?? null);
+    // An earlier attempt may have uploaded it and lost the response.
+    if (live && live !== this.state.previousVersionId) {
+      const version = await this.client.workerVersionDetails(this.account, INSTALL_NAMES.worker, live);
+      if (version.annotations?.["workers/tag"] === this.run.sourceSha && version.migration_tag === this.state.classBridge!.migrations.new_tag) return done(live);
+    }
+    return done(await uploadUpgradeLive(this.client, this.account, INSTALL_NAMES.worker, release.artifact, {
+      sourceSha: this.run.sourceSha, artifactDigest: this.run.artifactDigest,
+      expectedActiveVersionId: this.state.previousVersionId!,
+      // `verify` already asked for the adoption of a legacy Worker.
+      legacyAdoptionReviewed: true,
+      ...(off ? {} : { enableAnalyticsEngine: { accountId: this.account, datasets: releaseAnalyticsDatasets(release) } })
+    }));
   }
 
   private async activate(): Promise<StepResult> {
@@ -619,6 +660,9 @@ class StepContext {
       return { status: "warning", note: { code: "HEALTH_TIMEOUT", params: { url } }, state: { healthAttempts: attempts } };
     }
     this.state.healthAttempts = attempts;
+    if (this.state.liveUpload) {
+      throw new DeployError("UNAVAILABLE", "The new version did not pass its health check. It is still live: this update had no version to go back to.", 409);
+    }
     if (this.state.previousVersionId) {
       try {
         await this.client.createWorkerDeployment(this.account, INSTALL_NAMES.worker, this.state.previousVersionId,

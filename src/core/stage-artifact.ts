@@ -3,8 +3,9 @@ import type { ReleaseArtifact } from "./public-release";
 import { inheritWorkerBindings, markManagedVersionBindings } from "./version-bindings";
 import { planDurableObjectMigrations, type TaggedDurableObjectMigration } from "./do-migrations";
 import { activeVersionId } from "./version-safety";
+import { planClassBridge, type ClassBridge } from "./class-bridge";
 import type {
-  WorkerVersionUpload, WorkerVersion, WorkerAssetFile, WorkerBinding
+  CloudflareClient, WorkerVersionUpload, WorkerVersion, WorkerAssetFile, WorkerBinding
 } from "../providers/cloudflare/client";
 
 export interface StagingClient {
@@ -53,6 +54,8 @@ export interface ReviewedStaging {
   artifactDigest: string;
   expectedActiveVersionId: string;
   legacyAdoptionReviewed: boolean;
+  /** Only for the review: the `prepare` step has yet to add new Durable Object classes. */
+  classBridgePending?: boolean;
   /**
    * Reconcile the release-declared Analytics Engine datasets, including enabling
    * an installation explicitly deployed without Analytics Engine.
@@ -149,6 +152,8 @@ export interface StagingProposal {
   readonly requiredPlatformBindings: PlatformBinding[];
   readonly analyticsEngineEnabled: boolean;
   readonly expectedMigrationTag: string;
+  /** Must be live before this proposal can be uploaded. */
+  readonly classBridge: ClassBridge | null;
   readonly requiresProductionMigration: boolean;
   readonly canPromote: false;
 }
@@ -258,13 +263,9 @@ export function planStagedUpgrade(
   ]);
   const platformBindings = pack.config.platformBindings ?? [];
   const missingPlatform = missingPlatformBindings(oldBindings, platformBindings);
-  const createdNow = new Set((migrations?.steps ?? []).flatMap(step => [...(step.new_classes ?? []), ...(step.new_sqlite_classes ?? [])]));
-  for (const item of missingPlatform) {
-    // Cloudflare answers 100123: the class must be live before a version can bind it.
-    // Refuse here, in the review, instead of after the D1 migrations.
-    if (item.type === "durable_object_namespace" && createdNow.has(item.class_name)) {
-      throw new DeployError("UNAVAILABLE", "This release adds the Durable Object class " + item.class_name + ", which InsightFlare Deploy cannot add to an existing Worker in one update.", 409);
-    }
+  const classBridge = planClassBridge(migrations, missingPlatform, oldBindings);
+  if (classBridge && !reviewed.classBridgePending) {
+    throw new DeployError("UNAVAILABLE", "The new Durable Object classes of this release are not on the live Worker yet: " + classBridge.classes.join(", ") + ".", 409);
   }
   const added: Array<Record<string, unknown>> = [
     ...(listsAssets ? [] : [{ ...ASSETS_BINDING }]),
@@ -309,6 +310,7 @@ export function planStagedUpgrade(
     requiredPlatformBindings: platformBindings,
     analyticsEngineEnabled: Boolean(enableAe),
     expectedMigrationTag: migrations?.new_tag ?? activeVersion.migration_tag,
+    classBridge,
     requiresProductionMigration: false,
     canPromote: false
   };
@@ -365,6 +367,41 @@ export function verifyUploadedCandidate(candidate: WorkerVersion, proposal: Stag
       throw new DeployError("UPSTREAM_UNAVAILABLE", "A pre-existing Worker resource binding changed during staging: " + original.name, 502);
     }
   }
+}
+
+/**
+ * For an update that needs a new Durable Object class but cannot have a bridge:
+ * one upload that is live at once. There is no version to go back to.
+ */
+export async function uploadUpgradeLive(
+  client: StagingClient & Pick<CloudflareClient, "uploadWorkerLive">,
+  accountId: string, scriptName: string, pack: PinnedArtifact, reviewed: ReviewedStaging
+): Promise<string> {
+  await client.requireAccount(accountId);
+  const live = async () => activeVersionId((await client.workerDeployments(accountId, scriptName))[0] ?? null);
+  const unchanged = async () => {
+    if (await live() !== reviewed.expectedActiveVersionId) {
+      throw new DeployError("SOURCE_MOVED", "The active Worker version changed since the review.", 409);
+    }
+  };
+  await unchanged();
+  const active = await client.workerVersionDetails(accountId, scriptName, reviewed.expectedActiveVersionId);
+  const proposal = planStagedUpgrade(pack, active, { ...reviewed, classBridgePending: true });
+  if (await hashArtifactContents(pack) !== proposal.artifactDigest) {
+    throw new DeployError("SOURCE_MOVED", "The actual build content differs from its reviewed digest; the upload is refused.", 409);
+  }
+  const jwt = await client.uploadWorkerAssets(accountId, scriptName, proposal.assets);
+  await unchanged();
+  await client.uploadWorkerLive(accountId, scriptName, {
+    ...proposal.upload,
+    assets: { jwt, config: { html_handling: "auto-trailing-slash", not_found_handling: "none" } }
+  });
+  const id = await live();
+  if (!id || id === reviewed.expectedActiveVersionId) {
+    throw new DeployError("UPSTREAM_UNAVAILABLE", "Cloudflare did not confirm the new Worker version.", 502);
+  }
+  verifyUploadedCandidate(await client.workerVersionDetails(accountId, scriptName, id), proposal);
+  return id;
 }
 
 /**
