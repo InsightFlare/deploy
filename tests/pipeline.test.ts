@@ -5,7 +5,7 @@ import { advanceRun, createRun, retryRun, HEALTH_ATTEMPTS, type PipelineClient, 
 import { planFreshInstall, generatePassword } from "../src/core/install-plan";
 import type { ReleaseArtifact } from "../src/core/public-release";
 import { accountOverview } from "../src/core/overview";
-import { reviewDecision, type ReviewForm } from "../src/client/steps";
+import { reviewDecision, installRecoveryMessage, type ReviewForm } from "../src/client/steps";
 import type { WorkerBinding, WorkerVersion, WorkerVersionUpload } from "../src/providers/cloudflare/client";
 
 const accountId = "a".repeat(32);
@@ -127,6 +127,7 @@ function fakeAccount(options: { domainConflict?: boolean; analyticsEngineEnabled
       return { id: name };
     }),
     putWorkerSchedules: vi.fn(async (_a: string, _n: string, crons: string[]) => { calls.push("crons:" + crons.join(",")); }),
+    analyticsEngineStatus: vi.fn(async () => options.analyticsEngineEnabled ? "enabled" : "disabled"),
     workersSubdomain: vi.fn(async () => options.subdomain === undefined ? "acme" : options.subdomain),
     enableWorkerSubdomain: vi.fn(async () => { calls.push("workers.dev"); }),
     putWorkerSecret: vi.fn(async (_a: string, _n: string, name: string, text: string) => { secrets.set(name, text); }),
@@ -243,9 +244,46 @@ describe("one-click installation", () => {
     expect(refused.failure).toMatchObject({ step: "verify", code: "UNAVAILABLE" });
   });
 
-  it("finishes with a warning when the account has no workers.dev subdomain", async () => {
+  it("blocks a new install before resource creation when workers.dev is unregistered, including custom-domain plans", async () => {
     const artifact = await release(1);
     const account = fakeAccount({ analyticsEngineEnabled: true, subdomain: null });
+    const overview = await accountOverview({ client: account.client, accountId,
+      observed: { kind: "not-installed", accountId, workerName: "insightflare", deployedSha: null,
+        bindings: { database: false, kv: false, ingest: false }, issues: [] },
+      source: null, loadLatestRelease: async () => artifact });
+    expect(overview.blockers).toContainEqual(expect.objectContaining({ code: "WORKERS_DEV_REQUIRED" }));
+    const form = { adopt: false, passwordMode: "generate", domainMode: "custom", subdomain: "insight",
+      zoneId: "f".repeat(32) } as ReviewForm;
+    expect(reviewDecision(overview, false, form)).toMatchObject({ blocked: true });
+    const d = deps(account.client, artifact);
+    const failed = await runToEnd(installRun(artifact), d);
+    expect(failed.failure).toMatchObject({ step: "verify", code: "UNAVAILABLE", reason: "WORKERS_DEV_REQUIRED" });
+    expect(installRecoveryMessage(failed)).toBe("blocker_WORKERS_DEV_REQUIRED");
+    expect(account.client.createD1Database).not.toHaveBeenCalled();
+    expect(account.client.createKvNamespace).not.toHaveBeenCalled();
+    expect(account.client.uploadWorkerAssets).not.toHaveBeenCalled();
+    account.client.workersSubdomain.mockResolvedValue("acme");
+    expect((await runToEnd(retryRun(failed, 2000), d)).phase).toBe("succeeded");
+  });
+
+  it("rechecks workers.dev before a resumed upload, then reuses already provisioned resources", async () => {
+    const artifact = await release(1);
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    account.client.workersSubdomain.mockResolvedValueOnce("acme").mockResolvedValueOnce(null);
+    const d = deps(account.client, artifact);
+    const failed = await runToEnd(installRun(artifact), d);
+    expect(failed.failure).toMatchObject({ step: "worker", reason: "WORKERS_DEV_REQUIRED" });
+    expect(account.client.uploadWorkerAssets).not.toHaveBeenCalled();
+    const done = await runToEnd(retryRun(failed, 2000), d);
+    expect(done.phase).toBe("succeeded");
+    expect(account.client.createD1Database).toHaveBeenCalledTimes(1);
+    expect(account.client.createKvNamespace).toHaveBeenCalledTimes(1);
+  });
+
+  it("retains the post-upload warning if workers.dev disappears after upload", async () => {
+    const artifact = await release(1);
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    account.client.workersSubdomain.mockResolvedValueOnce("acme").mockResolvedValueOnce("acme").mockResolvedValueOnce(null);
     const done = await runToEnd(installRun(artifact), deps(account.client, artifact));
     expect(done.phase).toBe("succeeded");
     expect(done.steps.find(step => step.id === "subdomain")).toMatchObject({ status: "warning", note: { code: "WORKERS_DEV_MISSING" } });
@@ -426,10 +464,13 @@ describe("install preflight and recovery regression", () => {
   it("resumes a Cron failure without recreating resources or uploading the Worker again", async () => {
     const artifact = await release(1);
     const account = fakeAccount({ analyticsEngineEnabled: true });
-    account.client.putWorkerSchedules.mockRejectedValueOnce(new DeployError("UPSTREAM_UNAVAILABLE", "upstream", 502, 1234, "CLOUDFLARE_API", 503));
+    account.client.putWorkerSchedules.mockRejectedValueOnce(new DeployError("UPSTREAM_UNAVAILABLE", "upstream", 502, 10072, "CLOUDFLARE_API", 400, "schedules"));
     const d = deps(account.client, artifact);
     const failed = await runToEnd(installRun(artifact), d);
-    expect(failed.failure).toMatchObject({ step: "schedules", code: "UPSTREAM_UNAVAILABLE", cloudflareCode: 1234, upstreamStatus: 503, reason: "CLOUDFLARE_API" });
+    expect(failed.failure).toMatchObject({ step: "schedules", code: "UPSTREAM_UNAVAILABLE", cloudflareCode: 10072, upstreamStatus: 400, reason: "CLOUDFLARE_API", cloudflareOperation: "schedules" });
+    expect(installRecoveryMessage(failed)).toBe("runCronQuota");
+    expect(installRecoveryMessage({ ...failed, failure: { ...failed.failure!, step: "worker", cloudflareCode: 10063 } })).toBe("blocker_WORKERS_DEV_REQUIRED");
+    expect(installRecoveryMessage({ ...failed, failure: { ...failed.failure!, step: "worker", cloudflareCode: 10222 } })).toBeNull();
     const done = await runToEnd(retryRun(failed, 2000), d);
     expect(done.phase).toBe("succeeded");
     expect(account.client.createD1Database).toHaveBeenCalledTimes(1);

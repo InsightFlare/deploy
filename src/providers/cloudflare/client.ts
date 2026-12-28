@@ -1,4 +1,4 @@
-import { DeployError } from "../../types";
+import { DeployError, type CloudflareOperation } from "../../types";
 import { isHostname } from "../../lib/hostname";
 
 export { isHostname };
@@ -250,6 +250,22 @@ export interface ClassBridgeUpload {
 
 type CfPayload<T> = { success?: boolean; result?: T; errors?: { code?: number; message?: string }[] };
 
+// Only fixed operation names leave the provider. Never include paths, account IDs,
+// script names, request bodies or credentials in diagnostic telemetry.
+function workerOperation(method: string | undefined, path: string): CloudflareOperation | undefined {
+  const resource = /^\/accounts\/[a-f0-9]{32}\/workers(\/[^?]*)/i.exec(path)?.[1];
+  if (method === "GET" && resource === "/scripts") return "worker_list";
+  if (method === "GET" && resource === "/subdomain") return "workers_subdomain";
+  if (method === "POST" && resource === "/assets/upload") return "assets_upload";
+  if (method === "GET" && /^\/scripts\/[^/]+\/settings$/.test(resource ?? "")) return "worker_settings";
+  if (method === "POST" && /^\/scripts\/[^/]+\/assets-upload-session$/.test(resource ?? "")) return "asset_upload_session";
+  if (method === "POST" && /^\/workers\/[^/]+\/versions$/.test(resource ?? "")) return "worker_version_upload";
+  if (method === "PUT" && /^\/scripts\/[^/]+$/.test(resource ?? "")) return "worker_upload";
+  if (method === "PUT" && /^\/scripts\/[^/]+\/schedules$/.test(resource ?? "")) return "schedules";
+  if (method === "POST" && /^\/scripts\/[^/]+\/subdomain$/.test(resource ?? "")) return "worker_subdomain";
+  return undefined;
+}
+
 export class CloudflareClient {
   // Workers' fetch throws "Illegal invocation" when called as a method of another object,
   // so the default must not be the bare global stored on `this`.
@@ -266,10 +282,11 @@ export class CloudflareClient {
     });
     const payload = await result.json().catch(() => null) as CfPayload<T> | null;
     if (!result.ok || payload?.success !== true || !payload || (payload.result === undefined && init.method !== "DELETE")) {
-      const reason = payload?.errors?.[0]?.code;
+      const rawCode = payload?.errors?.[0]?.code;
+      const reason = typeof rawCode === "number" && Number.isSafeInteger(rawCode) && rawCode > 0 ? rawCode : undefined;
       // Do not print upstream response bodies (they can contain confidential request data).
       throw new DeployError("UPSTREAM_UNAVAILABLE", `Cloudflare request failed (HTTP ${result.status}${reason ? `, code ${reason}` : ""}).`, result.status === 401 || result.status === 403 ? 403 : 502,
-        typeof reason === "number" ? reason : undefined, "CLOUDFLARE_API", result.status);
+        reason, "CLOUDFLARE_API", result.status, workerOperation(init.method, path));
     }
     return payload.result as T;
   }
@@ -1110,8 +1127,12 @@ export class CloudflareClient {
     if (!ACCOUNT_ID.test(accountId)) throw new DeployError("INVALID_ACCOUNT", "Invalid Cloudflare Account ID.");
     try {
       const result = await this.get<{ subdomain?: string }>(`/accounts/${accountId}/workers/subdomain`);
-      return typeof result.subdomain === "string" && /^[a-z0-9-]{1,63}$/i.test(result.subdomain)
-        ? result.subdomain.toLowerCase() : null;
+      if (result?.subdomain === "") return null;
+      if (typeof result?.subdomain === "string" && /^[a-z0-9-]{1,63}$/i.test(result.subdomain)) {
+        return result.subdomain.toLowerCase();
+      }
+      throw new DeployError("UPSTREAM_UNAVAILABLE", "Cloudflare returned an invalid workers.dev subdomain response.", 502,
+        undefined, "CLOUDFLARE_API", undefined, "workers_subdomain");
     } catch (error) {
       // 10007: no subdomain has been registered for this account yet.
       if (error instanceof DeployError && error.cloudflareCode === 10007) return null;

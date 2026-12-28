@@ -1,4 +1,4 @@
-import { DeployError } from "../types";
+import { DeployError, WORKERS_DEV_REQUIRED } from "../types";
 import type { Deployment } from "./plan";
 import type { MainCommit } from "./source";
 import type { ReleaseArtifact } from "./public-release";
@@ -96,6 +96,9 @@ export async function accountOverview(input: {
       client.analyticsEngineStatus(accountId)
     ]);
     overview.analyticsEngine = analyticsEngine;
+    // Fresh installations use classic script upload and enable workers.dev even
+    // when a custom domain is selected later. Do not provision resources first.
+    if (!subdomain) overview.blockers.push({ code: "WORKERS_DEV_REQUIRED", message: WORKERS_DEV_REQUIRED });
     const database = databases.find(db => db.name === INSTALL_NAMES.database);
     if (database) {
       if (!(await installDatabaseReusable(client, accountId, database.uuid, release))) {

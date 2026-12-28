@@ -54,11 +54,11 @@ describe("deployment analytics", () => {
   it("reports only bounded error identifiers, not arbitrary messages or reasons", () => {
     expect(failureProperties({ cloudflareCode: 10089, upstreamStatus: 403, reason: "CLOUDFLARE_API" }))
       .toEqual({ cf_error_code: 10089, upstream_http_status: 403, error_reason: "CLOUDFLARE_API" });
-    expect(failureProperties({ cloudflareCode: -1, upstreamStatus: 999, reason: "private-token" })).toEqual({});
+    expect(failureProperties({ cloudflareCode: -1, upstreamStatus: 999, reason: "private-token", cloudflareOperation: "private-token" })).toEqual({});
     const before = run();
-    const after = { ...before, phase: "failed" as const, failure: { step: "verify" as const, code: "INVALID_SOURCE", message: "private-token", reason: "MANIFEST_BINDINGS" },
+    const after = { ...before, phase: "failed" as const, failure: { step: "verify" as const, code: "INVALID_SOURCE", message: "private-token", reason: "MANIFEST_BINDINGS", cloudflareOperation: "worker_upload" },
       steps: before.steps.map(step => step.id === "verify" ? { ...step, status: "failed" as const, note: { code: "INVALID_SOURCE", message: "private-token", reason: "MANIFEST_BINDINGS" } } : step) };
-    expect(runProperties(after)).toMatchObject({ error_reason: "MANIFEST_BINDINGS" });
+    expect(runProperties(after)).toMatchObject({ error_reason: "MANIFEST_BINDINGS", cf_operation: "worker_upload" });
     expect(settledStepProperties(before, after)[0]).toMatchObject({ error_reason: "MANIFEST_BINDINGS" });
     expect(JSON.stringify([runProperties(after), settledStepProperties(before, after)])).not.toContain("private-token");
   });

@@ -7,8 +7,8 @@ const props = (values: Record<string, string | number | boolean | undefined>): E
   Object.fromEntries(Object.entries(values).filter((entry): entry is [string, string | number | boolean] => entry[1] !== undefined));
 
 export function failureProperties(value: FailureDetails = {}): EventProperties {
-  const { cloudflareCode, upstreamStatus, reason } = safeFailureDetails(value);
-  return props({ cf_error_code: cloudflareCode, upstream_http_status: upstreamStatus, error_reason: reason });
+  const { cloudflareCode, upstreamStatus, reason, cloudflareOperation } = safeFailureDetails(value);
+  return props({ cf_error_code: cloudflareCode, upstream_http_status: upstreamStatus, error_reason: reason, cf_operation: cloudflareOperation });
 }
 
 export function runMode(run: PipelineRun) {

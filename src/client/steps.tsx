@@ -179,7 +179,11 @@ export function ReviewStep({ t, tMaybe, overview, accountId, readerMissing, form
       </div>
     </div> : null}
 
-    {overview.blockers.length ? <Notice tone="error" title={t("blockersTitle")}>
+    {overview.blockers.length ? <Notice tone="error" title={t("blockersTitle")}
+      action={overview.blockers.some(blocker => blocker.code === "WORKERS_DEV_REQUIRED") ? <div className="flex flex-wrap gap-2">
+        <Button variant="outline" asChild><a href={`https://dash.cloudflare.com/${accountId}/workers-and-pages`} target="_blank" rel="noreferrer"><RiExternalLinkLine data-icon="inline-start" />Cloudflare</a></Button>
+        <Button variant="outline" onClick={onRecheck}><RiRefreshLine data-icon="inline-start" />{t("recheck")}</Button>
+      </div> : undefined}>
       <ul className="space-y-1">{overview.blockers.map(blocker =>
         <li key={blocker.code}>{tMaybe("blocker_" + blocker.code) ?? blocker.message}</li>)}</ul>
     </Notice> : null}
@@ -207,7 +211,7 @@ export function ReviewStep({ t, tMaybe, overview, accountId, readerMissing, form
         d.domainNew ? t("planDomain", { host: d.hostname }) : null,
         install.workersDevSubdomain ? t("planUrl", { url: `https://${install.workerName}.${install.workersDevSubdomain}.workers.dev` }) : null
       ]} />
-      {!install.workersDevSubdomain ? <Notice tone="warning">{t("planNoWorkersDev")}</Notice> : null}
+      {install.crons.length ? <Notice>{t("planCronQuota")}</Notice> : null}
       <div className="space-y-3 border border-border p-4">
         <Eyebrow>{t("adminPasswordTitle")}</Eyebrow>
         <RadioGroup value={form.passwordMode} onValueChange={value => form.setPasswordMode(value === "custom" ? "custom" : "generate")} className="gap-2">
@@ -331,10 +335,19 @@ function noteText(tMaybe: TMaybe, step: PipelineStep): string | null {
   return tMaybe("note_" + step.note.code, step.note.params) ?? null;
 }
 
+export function installRecoveryMessage(run: PipelineRun) {
+  if (run.intent !== "install" || !run.failure) return null;
+  if (run.failure.reason === "WORKERS_DEV_REQUIRED" ||
+      run.failure.step === "worker" && run.failure.cloudflareCode === 10063) return "blocker_WORKERS_DEV_REQUIRED" as const;
+  if (run.failure.step === "schedules" && run.failure.cloudflareCode === 10072) return "runCronQuota" as const;
+  return null;
+}
+
 export function DeployStep({ t, tMaybe, run, otherTab, reconnect, error }: {
   t: Translate; tMaybe: TMaybe; run: PipelineRun; otherTab: boolean; reconnect: boolean;
   error: string;
 }) {
+  const recovery = installRecoveryMessage(run);
   const activeIndex = run.phase === "running" ? run.steps.findIndex(step => step.status === "pending") : -1;
   const STATUS = { pending: "statusPending", done: "statusDone", skipped: "statusSkipped", warning: "statusWarning", failed: "statusFailed" } as const;
   return <div className="space-y-5">
@@ -374,6 +387,7 @@ export function DeployStep({ t, tMaybe, run, otherTab, reconnect, error }: {
     {error && !reconnect ? <Notice tone="error">{error}</Notice> : null}
     {run.phase === "failed" ? <Notice tone="error" title={t("runFailedTitle")}>
       {run.state.rolledBack ? t("rolledBackDesc") : run.intent === "uninstall" ? t("uninstallFailedDesc") : run.failure?.code === "SOURCE_MOVED" ? t("runSourceMovedDesc") : t("runFailedDesc")}
+      {recovery ? <p className="mt-2">{t(recovery)}</p> : null}
     </Notice> : null}
     </div>
     </AutoTransition>

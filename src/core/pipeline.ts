@@ -1,4 +1,4 @@
-import { DeployError, CF_ANALYTICS_ENGINE_NOT_ENABLED, safeFailureDetails, type FailureDetails } from "../types";
+import { DeployError, WORKERS_DEV_REQUIRED, CF_ANALYTICS_ENGINE_NOT_ENABLED, safeFailureDetails, type FailureDetails } from "../types";
 import type { CloudflareClient } from "../providers/cloudflare/client";
 import { discoverDeployment } from "../providers/cloudflare/discovery";
 import type { ReleaseArtifact } from "./public-release";
@@ -295,6 +295,9 @@ class StepContext {
     if (observed.kind !== "not-installed") {
       throw new DeployError("UNAVAILABLE", "A Worker named insightflare already exists in this account; use update instead.", 409);
     }
+    if (!(await this.client.workersSubdomain(this.account))) {
+      throw new DeployError("UNAVAILABLE", WORKERS_DEV_REQUIRED, 409, undefined, "WORKERS_DEV_REQUIRED");
+    }
     const existing = (await this.client.d1Databases(this.account)).find(db => db.name === INSTALL_NAMES.database);
     if (existing && !(await this.databaseIsReusable(existing.uuid, release))) {
       throw new DeployError("UNAVAILABLE",
@@ -348,6 +351,11 @@ class StepContext {
     }
     if (!this.state.databaseId || !this.state.kvNamespaceId) {
       throw new DeployError("UNAVAILABLE", "Database and KV namespace must be ready before the Worker is uploaded.", 409);
+    }
+    // Recheck at the first-upload boundary for old/resumed plans and changes
+    // since verification. A previously uploaded Worker still follows reuse.
+    if (!(await this.client.workersSubdomain(this.account))) {
+      throw new DeployError("UNAVAILABLE", WORKERS_DEV_REQUIRED, 409, undefined, "WORKERS_DEV_REQUIRED");
     }
     const adminPassword = await this.deps.adminPassword();
     const upload = async (analyticsEngine: boolean) => {

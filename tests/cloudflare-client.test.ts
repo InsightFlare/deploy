@@ -399,3 +399,69 @@ describe("idempotent Cron registration", () => {
     expect(mock).toHaveBeenCalledTimes(1);
   });
 });
+
+describe("safe Worker operation diagnostics", () => {
+  it.each([
+    ["GET", "/scripts/private-worker/settings", "worker_settings"],
+    ["POST", "/scripts/private-worker/assets-upload-session", "asset_upload_session"],
+    ["POST", "/assets/upload?base64=true", "assets_upload"],
+    ["POST", "/workers/private-id/versions?deploy=false", "worker_version_upload"],
+  ])("retains fixed operation for %s %s without exposing the resource", async (method, path, operation) => {
+    const mock = vi.fn(async () => Response.json({ success: false, errors: [{ code: 10222, message: "private-token" }] }, { status: 404 }));
+    const client = new CloudflareClient("private-token", mock as unknown as typeof fetch);
+    const resource = `/accounts/${accountId}/workers${path}`;
+    const result = await (method === "GET" ? client.get(resource) : client.postJson(resource, {})).catch(error => error);
+    expect(result).toMatchObject({ cloudflareCode: 10222, upstreamStatus: 404, cloudflareOperation: operation });
+    expect(result).toBeInstanceOf(Error);
+    expect((result as Error).message).not.toContain("private");
+    expect(JSON.stringify(result)).not.toContain("private");
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it("labels the actual first Worker upload failure with 10063", async () => {
+    const mock = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(init?.method).toBe("PUT");
+      expect(init?.body).toBeInstanceOf(FormData);
+      return Response.json({ success: false, errors: [{ code: 10063, message: "private-token" }] }, { status: 403 });
+    });
+    const client = new CloudflareClient("private-token", mock as unknown as typeof fetch);
+    await expect(client.uploadNewWorkerScript(accountId, "insightflare", {
+      mainModule: "index.js", compatibilityDate: "2026-03-01", compatibilityFlags: [],
+      modules: [{ name: "index.js", contentType: "application/javascript+module", content: new TextEncoder().encode("export default {}") }],
+      bindings: [], migrations: { new_tag: "v1", steps: [] }, assets: { jwt: "private-jwt" }, tags: []
+    })).rejects.toMatchObject({ cloudflareCode: 10063, upstreamStatus: 403, cloudflareOperation: "worker_upload" });
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not treat an unrelated settings 404 as a missing Worker", async () => {
+    const mock = vi.fn(async () => Response.json({ success: false, errors: [{ code: 10222 }] }, { status: 404 }));
+    await expect(new CloudflareClient("token", mock as unknown as typeof fetch).workerExists(accountId, "insightflare"))
+      .rejects.toMatchObject({ cloudflareCode: 10222, cloudflareOperation: "worker_settings" });
+  });
+
+  it("does not retry a Cron quota failure or silently remove triggers", async () => {
+    const mock = vi.fn(async () => Response.json({ success: false, errors: [{ code: 10072 }] }, { status: 400 }));
+    await expect(new CloudflareClient("token", mock as unknown as typeof fetch).putWorkerSchedules(accountId, "insightflare", ["*/30 * * * *"]))
+      .rejects.toMatchObject({ cloudflareCode: 10072, upstreamStatus: 400, cloudflareOperation: "schedules" });
+    expect(mock).toHaveBeenCalledTimes(1);
+  });
+
+  it("distinguishes confirmed missing subdomain from upstream permission or malformed response", async () => {
+    const mock = vi.fn()
+      .mockResolvedValueOnce(Response.json({ success: false, errors: [{ code: 10007 }] }, { status: 404 }))
+      .mockResolvedValueOnce(Response.json({ success: false, errors: [{ code: 10000 }] }, { status: 403 }))
+      .mockResolvedValueOnce(Response.json({ success: true, result: { subdomain: "acme" } }))
+      .mockResolvedValueOnce(Response.json({ success: true, result: {} }));
+    const client = new CloudflareClient("token", mock as unknown as typeof fetch);
+    expect(await client.workersSubdomain(accountId)).toBeNull();
+    await expect(client.workersSubdomain(accountId)).rejects.toMatchObject({ cloudflareCode: 10000, cloudflareOperation: "workers_subdomain" });
+    expect(await client.workersSubdomain(accountId)).toBe("acme");
+    await expect(client.workersSubdomain(accountId)).rejects.toMatchObject({ cloudflareOperation: "workers_subdomain" });
+  });
+
+  it("never inserts a nonnumeric upstream error code into a returned message", async () => {
+    const mock = vi.fn(async () => Response.json({ success: false, errors: [{ code: "private-token" }] }, { status: 403 }));
+    const client = new CloudflareClient("token", mock as unknown as typeof fetch);
+    await expect(client.workerExists(accountId, "insightflare")).rejects.toThrow("Cloudflare request failed (HTTP 403).");
+  });
+});

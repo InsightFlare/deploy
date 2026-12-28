@@ -29,4 +29,4 @@ Analytics is best-effort client delivery; it is not an authoritative audit log.
 Payloads are built from explicit categories, flags, numeric counts/timings and
 machine-readable codes. Do not send account/resource IDs, domain names, URLs,
 passwords, tokens, free-form error messages or note parameters.
-Failure and settled-step events can include fixed allow-listed error_reason, numeric cf_error_code, and upstream_http_status; these are not raw error messages or account identifiers.
+Failure and settled-step events can include fixed allow-listed error_reason, numeric cf_error_code, upstream_http_status, and fixed allow-listed cf_operation (when known); these are not raw error messages or account identifiers.

@@ -31,14 +31,20 @@ export class DeployError extends Error {
     public readonly cloudflareCode?: number,
     /** Fixed, non-sensitive diagnostic category (never a message or identifier). */
     public readonly reason?: string,
-    public readonly upstreamStatus?: number
+    public readonly upstreamStatus?: number,
+    public readonly cloudflareOperation?: CloudflareOperation
   ) {
     super(message);
     this.name = "DeployError";
   }
 }
 
+const CLOUDFLARE_OPERATIONS = ["worker_list", "worker_settings", "asset_upload_session", "assets_upload",
+  "worker_upload", "worker_version_upload", "schedules", "workers_subdomain", "worker_subdomain"] as const;
+export type CloudflareOperation = typeof CLOUDFLARE_OPERATIONS[number];
+
 export interface FailureDetails {
+  cloudflareOperation?: string;
   cloudflareCode?: number;
   upstreamStatus?: number;
   reason?: string;
@@ -50,14 +56,17 @@ export function safeFailureDetails(value: FailureDetails): FailureDetails {
     "ADMIN_PASSWORD_INVALID", "INSTALL_INPUTS", "MANIFEST_BINDINGS", "MANIFEST_VARIABLES",
     "DO_MIGRATIONS", "CRON_LIST", "WORKER_ENTRYPOINT", "WORKER_MODULE", "WORKER_SIZE",
     "WORKER_BINDINGS", "ASSET_SET", "ASSET_PATH", "ASSET_SIZE", "ASSET_HASH_COLLISION",
-    "CLOUDFLARE_API", "NETWORK", "TIMEOUT", "RELEASE_ARTIFACT"
+    "CLOUDFLARE_API", "NETWORK", "TIMEOUT", "RELEASE_ARTIFACT", "WORKERS_DEV_REQUIRED"
   ]);
   return {
     ...(Number.isSafeInteger(value.cloudflareCode) && value.cloudflareCode! > 0 ? { cloudflareCode: value.cloudflareCode } : {}),
     ...(Number.isInteger(value.upstreamStatus) && value.upstreamStatus! >= 100 && value.upstreamStatus! <= 599 ? { upstreamStatus: value.upstreamStatus } : {}),
-    ...(value.reason && reasons.has(value.reason) ? { reason: value.reason } : {})
+    ...(value.reason && reasons.has(value.reason) ? { reason: value.reason } : {}),
+    ...(CLOUDFLARE_OPERATIONS.some(operation => operation === value.cloudflareOperation)
+      ? { cloudflareOperation: value.cloudflareOperation } : {})
   };
 }
 
+export const WORKERS_DEV_REQUIRED = "Register a workers.dev subdomain in the Cloudflare dashboard before installing InsightFlare.";
 /** Cloudflare refuses Analytics Engine bindings until the account enables Analytics Engine once. */
 export const CF_ANALYTICS_ENGINE_NOT_ENABLED = 10089;

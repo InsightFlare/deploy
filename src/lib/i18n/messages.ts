@@ -65,7 +65,6 @@ export interface AppMessages {
     "planMigrations": string;
     "planCrons": string;
     "planUrl": string;
-    "planNoWorkersDev": string;
     "planSecrets": string;
     "planAnalytics": string;
     "planAnalyticsNote": string;
@@ -100,6 +99,9 @@ export interface AppMessages {
     "aeDisabledUpdateBody": string;
     "recheck": string;
     "blockersTitle": string;
+    "blocker_WORKERS_DEV_REQUIRED": string;
+    "planCronQuota": string;
+    "runCronQuota": string;
     "blocker_WORKER_CONFLICT": string;
     "blocker_NIGHTLY_PENDING": string;
     "blocker_RELEASE_UNAVAILABLE": string;
@@ -295,7 +297,6 @@ const enMessages: AppMessages = {
     "planMigrations": "{count} database migrations",
     "planCrons": "Scheduled task {list}",
     "planUrl": "Public address {url}",
-    "planNoWorkersDev": "This account has no workers.dev subdomain yet. InsightFlare will be installed, but you need to add a domain or register workers.dev afterwards.",
     "planSecrets": "A random root secret, generated for you",
     "planAnalytics": "Analytics Engine datasets",
     "planAnalyticsNote": "Analytics Engine is enabled on this account, so its datasets are bound and a read-only token is created for InsightFlare.",
@@ -330,6 +331,9 @@ const enMessages: AppMessages = {
     "aeDisabledUpdateBody": "Analytics Engine has to be enabled before an update can switch it on. Open Analytics Engine, click the blue \"Enable\" button in the top right, then check again here.",
     "recheck": "Check again",
     "blockersTitle": "This cannot continue yet",
+    "blocker_WORKERS_DEV_REQUIRED": "Register a workers.dev subdomain for this account in the Cloudflare dashboard, then recheck. A new InsightFlare installation needs it even if you plan to attach a custom domain.",
+    "planCronQuota": "Cron Triggers count toward the account-wide quota. Ensure your account has room for the listed triggers before installing.",
+    "runCronQuota": "This Cloudflare account has reached its Cron Trigger quota. Review existing triggers or your plan in the Cloudflare dashboard, then retry this step. Deploy will reuse the Worker and resources already created.",
     "blocker_WORKER_CONFLICT": "A Worker named insightflare already exists but is not an InsightFlare installation. Rename or remove it first.",
     "blocker_NIGHTLY_PENDING": "No official Nightly build is currently available. Try again in a few minutes.",
     "blocker_RELEASE_UNAVAILABLE": "The official build could not be downloaded or verified.",
@@ -525,7 +529,6 @@ const zhMessages: AppMessages = {
     "planMigrations": "{count} 个数据库迁移",
     "planCrons": "定时任务 {list}",
     "planUrl": "访问地址 {url}",
-    "planNoWorkersDev": "这个账号还没有 workers.dev 子域名。InsightFlare 仍会安装，但之后需要绑定域名或注册 workers.dev。",
     "planSecrets": "随机生成的根密钥",
     "planAnalytics": "Analytics Engine 数据集",
     "planAnalyticsNote": "这个账号已开启 Analytics Engine，会绑定数据集，并为 InsightFlare 创建只读 token。",
@@ -560,6 +563,9 @@ const zhMessages: AppMessages = {
     "aeDisabledUpdateBody": "需要先开启 Analytics Engine，更新才能为这个实例开启它。请打开 Analytics Engine 页面，点击右上角蓝色的 “Enable” 按钮，然后回到这里重新检测。",
     "recheck": "重新检测",
     "blockersTitle": "暂时无法继续",
+    "blocker_WORKERS_DEV_REQUIRED": "请先在 Cloudflare 控制台为该账号注册 workers.dev 子域名，再重新检查。即使计划绑定自定义域名，全新安装也需要它。",
+    "planCronQuota": "Cron Trigger 使用账号级配额。安装前请确认账号仍有足够的触发器额度。",
+    "runCronQuota": "该 Cloudflare 账号已达到 Cron Trigger 配额上限。请在控制台检查已有触发器或套餐，再重试此步骤。Deploy 会复用已创建的 Worker 和资源。",
     "blocker_WORKER_CONFLICT": "已经有一个名为 insightflare 的 Worker，但它不是 InsightFlare。请先重命名或删除它。",
     "blocker_NIGHTLY_PENDING": "目前没有可用的官方 Nightly 构建，请稍后重试。",
     "blocker_RELEASE_UNAVAILABLE": "无法下载或校验官方构建。",
@@ -755,7 +761,6 @@ const zh_twMessages: AppMessages = {
     "planMigrations": "{count} 個資料庫遷移",
     "planCrons": "排程任務 {list}",
     "planUrl": "存取網址 {url}",
-    "planNoWorkersDev": "這個帳號還沒有 workers.dev 子網域。InsightFlare 仍會安裝，但之後需要綁定網域或註冊 workers.dev。",
     "planSecrets": "隨機產生的根密鑰",
     "planAnalytics": "Analytics Engine 資料集",
     "planAnalyticsNote": "這個帳號已開啟 Analytics Engine，會綁定資料集，並為 InsightFlare 建立唯讀 token。",
@@ -790,6 +795,9 @@ const zh_twMessages: AppMessages = {
     "aeDisabledUpdateBody": "需要先開啟 Analytics Engine，更新才能為這個實例開啟它。請打開 Analytics Engine 頁面，點擊右上角藍色的 “Enable” 按鈕，然後回到這裡重新檢測。",
     "recheck": "重新檢測",
     "blockersTitle": "暫時無法繼續",
+    "blocker_WORKERS_DEV_REQUIRED": "請先在 Cloudflare 控制台為此帳號註冊 workers.dev 子網域，再重新檢查。即使計劃綁定自訂網域，全新安裝也需要它。",
+    "planCronQuota": "Cron Trigger 使用帳號層級的配額。安裝前請確認帳號仍有足夠的觸發器額度。",
+    "runCronQuota": "此 Cloudflare 帳號已達 Cron Trigger 配額上限。請在控制台檢查現有觸發器或方案，再重試此步驟。Deploy 會重用已建立的 Worker 和資源。",
     "blocker_WORKER_CONFLICT": "已經有一個名為 insightflare 的 Worker，但它不是 InsightFlare。請先重新命名或刪除它。",
     "blocker_NIGHTLY_PENDING": "目前沒有可用的官方 Nightly 建置，請稍後再試。",
     "blocker_RELEASE_UNAVAILABLE": "無法下載或驗證官方建置。",
@@ -985,7 +993,6 @@ const jaMessages: AppMessages = {
     "planMigrations": "データベースマイグレーション {count} 件",
     "planCrons": "スケジュールタスク {list}",
     "planUrl": "公開アドレス {url}",
-    "planNoWorkersDev": "このアカウントにはまだ workers.dev サブドメインがありません。インストールは行われますが、後でドメインを追加するか workers.dev を登録する必要があります。",
     "planSecrets": "ランダムに生成されるルートシークレット",
     "planAnalytics": "Analytics Engine データセット",
     "planAnalyticsNote": "このアカウントでは Analytics Engine が有効なので、データセットをバインドし、InsightFlare 用の読み取り専用トークンを作成します。",
@@ -1020,6 +1027,9 @@ const jaMessages: AppMessages = {
     "aeDisabledUpdateBody": "更新で有効にするには、先に Analytics Engine を有効化する必要があります。Analytics Engine のページを開き、右上の青い「Enable」ボタンをクリックしてから、ここで再チェックしてください。",
     "recheck": "再チェック",
     "blockersTitle": "まだ続行できません",
+    "blocker_WORKERS_DEV_REQUIRED": "Cloudflare ダッシュボードでこのアカウントの workers.dev サブドメインを登録してから、再確認してください。カスタムドメインを使用する場合も、新規インストールには必要です。",
+    "planCronQuota": "Cron Trigger はアカウント全体の上限に含まれます。インストール前に、必要な数を追加できることを確認してください。",
+    "runCronQuota": "Cloudflare アカウントの Cron Trigger の上限に達しました。ダッシュボードで既存のトリガーやプランを確認し、このステップを再試行してください。作成済みの Worker とリソースは再利用されます。",
     "blocker_WORKER_CONFLICT": "insightflare という名前の Worker が既にありますが、InsightFlare ではありません。先に名前を変更するか削除してください。",
     "blocker_NIGHTLY_PENDING": "現在利用できる公式 Nightly ビルドがありません。しばらくしてから再試行してください。",
     "blocker_RELEASE_UNAVAILABLE": "公式ビルドをダウンロードまたは検証できませんでした。",
