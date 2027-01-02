@@ -373,7 +373,9 @@ class StepContext {
         bindings: plan.bindings,
         migrations: plan.migrations,
         assets: { jwt, config: plan.assetConfig as never },
-        observability: { enabled: true, logs: { enabled: true, invocation_logs: true } },
+        // Workers Logs are off by default, as in the source repository: every request writes
+        // several log events. Updates keep whatever the owner sets later.
+        observability: { enabled: false, logs: { enabled: false } },
         tags: ["insightflare-deploy"]
       });
     };

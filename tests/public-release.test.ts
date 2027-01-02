@@ -179,6 +179,8 @@ describe("nightly asset binary verification", () => {
     expect(verified.artifact.assets).toHaveLength(1);
     expect(verified.artifact.summary.digest).toBe(f.manifest.artifactDigest);
     expect(verified.artifact.pinnedSha).toBe(sha);
+    // Updates would apply a release's log setting over the owner's.
+    expect(verified.artifact.config).not.toHaveProperty("observability");
   });
 
   it("loads and verifies the optional database schema independently of the historical migration list", async () => {

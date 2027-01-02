@@ -183,6 +183,7 @@ describe("one-click installation", () => {
     const bindings = account.workers.get("insightflare")!;
     expect(bindings.find(b => b.name === "INSIGHTFLARE_DEPLOYMENT_SHA")?.text).toBe(sourceSha);
     expect(bindings.find(b => b.name === "INSIGHTFLARE_AE_ACCOUNT_ID")?.text).toBe(accountId);
+    expect(account.client.uploadNewWorkerScript.mock.calls[0]?.[2]).toMatchObject({ observability: { enabled: false, logs: { enabled: false } } });
     // Stored run never contains generated secrets.
     expect(JSON.stringify(done)).not.toContain("Admin-Password-123");
   });
@@ -377,6 +378,8 @@ describe("one-click update", () => {
     const done = await runToEnd(run, d);
     expect(done.phase).toBe("succeeded");
     expect(live).toBe(newId);
+    // An update must not reset the owner's Workers Logs setting.
+    expect(account.client.uploadWorkerVersion.mock.calls[0]?.[2]).not.toHaveProperty("observability");
     if (supportsInstance) {
       expect(account.client.d1SeedInstance).toHaveBeenCalledExactlyOnceWith(accountId, dbId, "https://insightflare.acme.workers.dev");
       expect(d.checkHealth).toHaveBeenCalledBefore(account.client.d1SeedInstance);
