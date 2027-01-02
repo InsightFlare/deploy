@@ -188,6 +188,33 @@ describe("one-click installation", () => {
     expect(JSON.stringify(done)).not.toContain("Admin-Password-123");
   });
 
+  it("binds exactly the datasets the release declares and passes a later update untouched", async () => {
+    const artifact = await release(1);
+    (artifact.manifest.config.bindings as { analyticsEngine: unknown[] }).analyticsEngine
+      .push({ binding: "INVOCATION_METRICS", dataset: "insightflare_invocation_metrics" });
+    const account = fakeAccount({ analyticsEngineEnabled: true });
+    const done = await runToEnd(installRun(artifact), deps(account.client, artifact));
+    expect(done.phase).toBe("succeeded");
+    const bound = () => account.workers.get("insightflare")!.filter(b => b.type === "analytics_engine").map(b => [b.name, b.dataset]);
+    expect(bound()).toEqual([
+      ["REQUEST_ANALYTICS", "insightflare_request_events"],
+      ["INVOCATION_METRICS", "insightflare_invocation_metrics"]
+    ]);
+
+    // Installed by an older release that declared more datasets: nothing to repair, nothing removed.
+    account.workers.get("insightflare")!.push(
+      { type: "analytics_engine", name: "TRAFFIC_ANALYTICS", dataset: "insightflare_traffic_events" },
+      { type: "analytics_engine", name: "EVENT_ANALYTICS", dataset: "insightflare_event_facts" },
+      { type: "secret_text", name: "INSIGHTFLARE_AE_API_TOKEN" }
+    );
+    const again = await runToEnd(createRun({ id: "run-again", intent: "update", accountId, sourceSha,
+      artifactDigest: artifact.manifest.artifactDigest, legacyAdoptionApproved: false, now: 0 }), deps(account.client, artifact));
+    expect(again.phase).toBe("succeeded");
+    expect(again.steps.slice(1).every(step => step.status === "skipped")).toBe(true);
+    expect(account.client.uploadWorkerVersion).not.toHaveBeenCalled();
+    expect(bound()).toHaveLength(4);
+  });
+
   it("installs without Analytics Engine bindings when the account has not enabled it", async () => {
     const artifact = await release(1);
     const account = fakeAccount({ analyticsEngineEnabled: false });

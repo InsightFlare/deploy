@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { planStagedUpgrade, releasePlatformBindings, stageReviewedUpgrade, uploadUpgradeLive, verifyUploadedCandidate, type PinnedArtifact, type ReviewedStaging } from "../src/core/stage-artifact";
+import { missingAnalyticsBindings, planStagedUpgrade, releasePlatformBindings, stageReviewedUpgrade, uploadUpgradeLive, verifyUploadedCandidate, type PinnedArtifact, type ReviewedStaging } from "../src/core/stage-artifact";
 import type { WorkerVersion, WorkerVersionUpload, WorkerBinding } from "../src/providers/cloudflare/client";
 
 const sha = "d".repeat(40);
@@ -242,6 +242,36 @@ describe("Analytics Engine binding reconciliation", () => {
     expect(() => verifyUploadedCandidate(candidate, proposal)).not.toThrow();
     candidate.bindings!.find(b => b.name === invocation.binding)!.dataset = "wrong";
     expect(() => verifyUploadedCandidate(candidate, proposal)).toThrow(invocation.binding);
+  });
+  it("keeps bindings a newer release no longer declares, without requiring or changing them", () => {
+    const retired = [
+      { type: "analytics_engine", name: "TRAFFIC_ANALYTICS", dataset: "insightflare_traffic_events" },
+      { type: "analytics_engine", name: "EVENT_ANALYTICS", dataset: "insightflare_event_facts" }
+    ];
+    const old = partial();
+    old.bindings!.push({ type: "analytics_engine", name: invocation.binding, dataset: invocation.dataset }, ...retired);
+    const proposal = planStagedUpgrade(pack(), old, reconcile);
+    for (const name of [request.binding, invocation.binding, ...retired.map(b => b.name)]) {
+      expect(proposal.upload.bindings!.filter(b => b.name === name)).toEqual([{ type: "inherit", name, version_id: activeId }]);
+    }
+    const candidate: WorkerVersion = {
+      id: stagedId, annotations: { "workers/tag": sha },
+      bindings: [...old.bindings!, { type: "plain_text", name: "INSIGHTFLARE_DEPLOYMENT_SHA", text: sha }]
+    };
+    expect(() => verifyUploadedCandidate(candidate, proposal)).not.toThrow();
+    expect(missingAnalyticsBindings(old.bindings!, reconcile.enableAnalyticsEngine.datasets)).toEqual([]);
+  });
+  it("adds the datasets an older release still declares when going back to it", () => {
+    const old = partial();
+    old.bindings!.push({ type: "analytics_engine", name: invocation.binding, dataset: invocation.dataset });
+    const older = [request, invocation,
+      { binding: "TRAFFIC_ANALYTICS", dataset: "insightflare_traffic_events" },
+      { binding: "EVENT_ANALYTICS", dataset: "insightflare_event_facts" }];
+    const bindings = planStagedUpgrade(pack(), old, { ...reviewed, enableAnalyticsEngine: { accountId, datasets: older } }).upload.bindings!;
+    expect(bindings.filter(b => b.type === "analytics_engine")).toEqual([
+      { type: "analytics_engine", name: "TRAFFIC_ANALYTICS", dataset: "insightflare_traffic_events" },
+      { type: "analytics_engine", name: "EVENT_ANALYTICS", dataset: "insightflare_event_facts" }
+    ]);
   });
   it("refuses a conflicting binding instead of replacing user resources", () => {
     const old = partial();
